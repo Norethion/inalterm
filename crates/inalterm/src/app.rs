@@ -3037,7 +3037,8 @@ impl Render for Workspace {
         let close_confirm = self.render_close_confirm(cx);
         div()
             .id("workspace")
-            .key_context(keys::CONTEXT)
+            // no shortcuts behind the question about a busy tab
+            .key_context(if self.pending_close.is_some() { "CloseQuestion" } else { keys::CONTEXT })
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
