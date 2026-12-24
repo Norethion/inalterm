@@ -270,9 +270,10 @@ pub(crate) fn launch_command(profile: &ShellProfile, cwd: Option<&std::path::Pat
         args.push(encode_ps(PS_HOOK));
     } else if id == "cmd" && !runs_command(&args) {
         let user = std::env::var("PROMPT").unwrap_or_else(|_| "$P$G".into());
-        if !user.contains("]9;9;") {
-            env.push(("PROMPT".into(), format!("$e]9;9;$P$e\\{user}")));
-        }
+        // passed on even when it has the hook (inalterm started from one of its own cmd tabs): the shell's environment
+        // is a fresh one without it
+        let prompt = if user.contains("]9;9;") { user } else { format!("$e]9;9;$P$e\\{user}") };
+        env.push(("PROMPT".into(), prompt));
     } else if id == "git-bash" {
         env.push(("CHERE_INVOKING".into(), "1".into()));
         let hook = r#"__it_ec=$?; printf '\033]133;D;%d\033\\\033]7;file://localhost%s\033\\\033]133;A\033\\' "$__it_ec" "$PWD""#;
