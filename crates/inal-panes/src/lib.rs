@@ -84,10 +84,9 @@ pub enum TabBadge {
 }
 
 impl TabBadge {
-    /// Whether it moves by itself (and needs frames).
+    /// Whether it moves by itself (and needs frames). A spinner does not: `badge_tick` turns it.
     fn animating(&self) -> bool {
         match self {
-            TabBadge::Working(None) => true,
             TabBadge::Done(o) | TabBadge::Error(o) => *o < 1.0,
             TabBadge::Attention(since) => since.elapsed().as_secs_f32() < PULSE,
             _ => false,
