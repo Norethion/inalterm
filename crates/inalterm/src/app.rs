@@ -219,7 +219,8 @@ pub struct Workspace {
     ctx_menu: Option<ContextMenu>,
     toasts: Vec<Toast>,
     next_toast_id: u64,
-    pending_close: Option<PendingClose>,
+    /// Asked one after another, the first one first ("Close other tabs" can meet several busy ones).
+    pending_close: Vec<PendingClose>,
     /// The title bar's chevron, for placing the menu under it.
     chevron_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     chevron_turn: Motion,
@@ -382,7 +383,7 @@ impl Workspace {
             ctx_menu: None,
             toasts: Vec::new(),
             next_toast_id: 1,
-            pending_close: None,
+            pending_close: Vec::new(),
             chevron_bounds: Rc::default(),
             chevron_turn: Motion::at(springs::LIVELY, 0.),
             logo_turn: Motion::at(springs::BOUNCY, if state.sidebar_open { 1. } else { 0. }),
@@ -921,12 +922,15 @@ impl Workspace {
             }
             PaneGroupEvent::CloseRequested { pane, item } => {
                 let (pane, item) = (*pane, *item);
+                if self.pending_close.iter().any(|p| p.item == item) {
+                    return;
+                }
                 let label = self
                     .terminal_for_item(pane, item, cx)
                     .map(|t| t.read(cx).busy_label())
                     .unwrap_or_else(|| t!("Terminal").into());
-                self.pending_close = Some(PendingClose { pane, item, label });
-                self.focus_handle.focus(window, cx);
+                self.pending_close.push(PendingClose { pane, item, label });
+                self.focus_close_question(window, cx);
                 cx.notify();
             }
             PaneGroupEvent::LayoutChanged => {
@@ -2215,9 +2219,35 @@ impl Workspace {
         Some(stack.into_any_element())
     }
 
+    /// Gives the keyboard to the question about a busy tab, once the focus a closing tab hands on has settled.
+    fn focus_close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, window, cx| {
+            if !this.pending_close.is_empty() {
+                this.focus_handle.focus(window, cx);
+            }
+        });
+    }
+
+    /// Closes the tab asked about; the next question, if any, takes its place.
+    fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_close.is_empty() {
+            return;
+        }
+        let PendingClose { pane, item, .. } = self.pending_close.remove(0);
+        self.panes.update(cx, |p, cx| p.close_item(pane, item, true, window, cx));
+        self.focus_close_question(window, cx);
+        cx.notify();
+    }
+
+    /// Keeps the tab asked about, and the ones still to be asked about.
+    fn cancel_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_close.clear();
+        self.focus_terminal(window, cx);
+        cx.notify();
+    }
+
     fn render_close_confirm(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pending = self.pending_close.as_ref()?;
-        let (pane, item, label) = (pending.pane, pending.item, pending.label.clone());
+        let label = self.pending_close.first()?.label.clone();
         let p = *Theme::get(cx).palette();
         let shadow = BoxShadow {
             color: Hsla { a: 0.35, ..gpui_kit::black() },
@@ -2237,11 +2267,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                    this.pending_close = None;
-                    this.focus_terminal(window, cx);
-                    cx.notify();
-                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.cancel_close(window, cx)))
                 .child(
                     div()
                         .w(px(360.))
@@ -2277,11 +2303,7 @@ impl Workspace {
                                         .cursor_pointer()
                                         .hover(|s| s.bg(p.hover))
                                         .child(t!("Cancel"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.pending_close = None;
-                                            this.focus_terminal(window, cx);
-                                            cx.notify();
-                                        })),
+                                        .on_click(cx.listener(|this, _, window, cx| this.cancel_close(window, cx))),
                                 )
                                 .child(
                                     div()
@@ -2296,11 +2318,7 @@ impl Workspace {
                                         .cursor_pointer()
                                         .hover(|s| s.opacity(0.9))
                                         .child(t!("Close tab"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.pending_close = None;
-                                            this.panes.update(cx, |p, cx| p.close_item(pane, item, true, window, cx));
-                                            cx.notify();
-                                        })),
+                                        .on_click(cx.listener(|this, _, window, cx| this.confirm_close(window, cx))),
                                 ),
                         ),
                 )
@@ -3038,7 +3056,7 @@ impl Render for Workspace {
         div()
             .id("workspace")
             // no shortcuts behind the question about a busy tab
-            .key_context(if self.pending_close.is_some() { "CloseQuestion" } else { keys::CONTEXT })
+            .key_context(if !self.pending_close.is_empty() { "CloseQuestion" } else { keys::CONTEXT })
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
@@ -3057,20 +3075,15 @@ impl Render for Workspace {
                 }
             }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if let Some(pending) = this.pending_close.as_ref() {
-                    let (pane, item) = (pending.pane, pending.item);
+                if !this.pending_close.is_empty() {
                     match e.keystroke.key.as_str() {
                         "escape" => {
-                            this.pending_close = None;
-                            this.focus_terminal(window, cx);
+                            this.cancel_close(window, cx);
                             cx.stop_propagation();
-                            cx.notify();
                         }
                         "enter" => {
-                            this.pending_close = None;
-                            this.panes.update(cx, |p, cx| p.close_item(pane, item, true, window, cx));
+                            this.confirm_close(window, cx);
                             cx.stop_propagation();
-                            cx.notify();
                         }
                         _ => {}
                     }
