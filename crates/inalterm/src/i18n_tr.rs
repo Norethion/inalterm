@@ -223,4 +223,7 @@ pub static TR: &[(&str, &str)] = &[
     ("Off copies selection or pastes directly", "Kapalıyken seçimi kopyalar veya doğrudan yapıştırır"),
     ("Confirm closing busy tabs", "Meşgul sekmeleri kapatırken onayla"),
     ("Ask before closing a tab with a running program or agent", "Çalışan bir program veya ajan varken kapatmadan önce sor"),
+    ("Output saved", "Çıktı kaydedildi"),
+    ("Command finished ({dur})", "Komut tamamlandı ({dur})"),
+    ("Command failed ({dur})", "Komut başarısız oldu ({dur})"),
 ];
