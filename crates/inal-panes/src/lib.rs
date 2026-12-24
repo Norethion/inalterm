@@ -1626,10 +1626,8 @@ impl PaneGroup {
                             .hover(move |s| s.bg(p.hover))
                             .child(icon(IconName::X, px(12.), p.text_secondary))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| this.close_item(id, item, false, window, cx)),
-                            )
+                            // a click, not a mouse up: a selection or a dragged tab let go here must not close it
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_item(id, item, false, window, cx)))
                             .tooltip(|window, cx| inal_ui::widgets::tooltip(t!("Close tab").into(), None, window, cx)),
                     )
                     .on_mouse_down(
