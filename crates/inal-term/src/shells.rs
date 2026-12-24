@@ -278,7 +278,8 @@ pub(crate) fn launch_command(profile: &ShellProfile, cwd: Option<&std::path::Pat
         env.push(("CHERE_INVOKING".into(), "1".into()));
         let hook = r#"__it_ec=$?; printf '\033]133;D;%d\033\\\033]7;file://localhost%s\033\\\033]133;A\033\\' "$__it_ec" "$PWD""#;
         let joined = match std::env::var("PROMPT_COMMAND") {
-            Ok(user) if !user.trim().is_empty() => format!("{hook}; {user}"),
+            // with the exit code put back for the user's own
+            Ok(user) if !user.trim().is_empty() => format!("{hook}; (exit $__it_ec); {user}"),
             _ => hook.to_string(),
         };
         env.push(("PROMPT_COMMAND".into(), joined));
@@ -501,7 +502,10 @@ function global:prompt {
     $l = $executionContext.SessionState.Path.CurrentLocation
     if ($l.Provider.Name -eq 'FileSystem') { $o += "$e]9;9;`"$($l.ProviderPath)`"$e\" }
     $o += "$e]133;A$e\"
-    $o + (& $global:__inalterm_prompt) + "$e]133;B$e\"
+    # the user's prompt sees whether their command failed, not whether the lines above did
+    if (-not $ok) { Write-Error '' -ErrorAction Ignore }
+    $p = & $global:__inalterm_prompt
+    "$o$p$e]133;B$e\"
 }"#;
 
 /// PowerShell's `-EncodedCommand`: base64 of the UTF-16LE text. No quoting to get wrong.
