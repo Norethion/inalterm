@@ -1757,7 +1757,8 @@ impl Workspace {
                     if let Some(wt_col) = weak_term.clone() {
                         list.push(item("ctx-tab-rename", t!("Rename tab…"), IconName::TextCursorInput, None, true, false, move |ws, window, cx| {
                             ws.panes.update(cx, |p, cx| p.select_tab(pane, tab_item, window, cx));
-                            ws.rename_tab(window, cx);
+                            // after select_tab's own deferred focus, which would take the keys from the name field
+                            cx.defer_in(window, |ws, window, cx| ws.rename_tab(window, cx));
                         }));
                         list.push(Entry::ColorRow(wt_col));
                     }
