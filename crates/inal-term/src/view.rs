@@ -46,6 +46,11 @@ const BLINK_OFF: f32 = 0.28;
 const BLINK_IDLE: Duration = Duration::from_secs(20);
 /// Time between frames while the blink fades.
 const BLINK_FADE_STEP: Duration = Duration::from_millis(33);
+/// A command that just started is looked up after this long, in a list of processes no older than that.
+const PROC_KICK: Duration = Duration::from_millis(120);
+/// The once-a-second lookup takes a list another terminal made within this time.
+#[cfg(windows)]
+const PROC_SHARED: Duration = Duration::from_millis(500);
 const SCROLLBAR_LINGER: Duration = Duration::from_millis(1100);
 /// A new grid size is given to the PTY once it has held this long: a window drag or the sidebar's and splits' springs
 /// would otherwise reflow the scrollback and resize ConPTY every frame. The old size is drawn meanwhile.
@@ -1116,7 +1121,7 @@ impl TerminalView {
     /// Triggers a quick one-shot foreground check shortly after a command starts.
     fn kick_foreground_poll(&mut self, cx: &mut Context<Self>) {
         self._proc_kick = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(120)).await;
+            cx.background_executor().timer(PROC_KICK).await;
             let Ok(Some((pid, pgrp, is_remote))) = this.read_with(cx, |this, _| this.foreground_query()) else {
                 return;
             };
@@ -1125,7 +1130,7 @@ impl TerminalView {
                 {
                     let _ = (pgrp, is_remote);
                     cx.background_executor()
-                        .spawn(async move { crate::conpty::foreground_child_name(pid).map(SharedString::from) })
+                        .spawn(async move { crate::conpty::foreground_child_name(pid, PROC_KICK).map(SharedString::from) })
                         .await
                 }
                 #[cfg(unix)]
@@ -1170,7 +1175,7 @@ impl TerminalView {
                     {
                         let _ = (pgrp, is_remote);
                         cx.background_executor()
-                            .spawn(async move { crate::conpty::foreground_child_name(pid).map(SharedString::from) })
+                            .spawn(async move { crate::conpty::foreground_child_name(pid, PROC_SHARED).map(SharedString::from) })
                             .await
                     }
                     #[cfg(unix)]
