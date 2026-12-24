@@ -367,6 +367,7 @@ impl Workspace {
         // the tree starts closed unless Settings says otherwise; its width is remembered
         let mut state = state;
         state.sidebar_open = Settings::get(cx).show_file_tree && !quake;
+        tree.update(cx, |t, cx| t.set_shown(state.sidebar_open, cx));
         let open = if state.sidebar_open { state.sidebar_width } else { 0. };
         let mut this = Self {
             panes,
@@ -1315,6 +1316,8 @@ impl Workspace {
         if !self.state.sidebar_open && self.tree.read(cx).focus_handle(cx).contains_focused(window, cx) {
             self.focus_terminal(window, cx);
         }
+        let shown = self.state.sidebar_open;
+        self.tree.update(cx, |t, cx| t.set_shown(shown, cx));
         self.store();
         cx.notify();
     }
@@ -1322,6 +1325,7 @@ impl Workspace {
     fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.sidebar_open {
             self.state.sidebar_open = true;
+            self.tree.update(cx, |t, cx| t.set_shown(true, cx));
             self.store();
         }
         let handle = self.tree.read(cx).focus_handle(cx);
@@ -2614,6 +2618,7 @@ impl Workspace {
                         let t = target.clone();
                         if !this.state.sidebar_open {
                             this.state.sidebar_open = true;
+                            this.tree.update(cx, |t, cx| t.set_shown(true, cx));
                             this.store();
                         }
                         this.tree.update(cx, |tree, cx| tree.set_root(t, cx));
