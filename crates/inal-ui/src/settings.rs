@@ -248,7 +248,13 @@ impl Settings {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        crate::paths::write_atomic(&crate::paths::settings_file(), self.to_toml().as_bytes())
+        let path = crate::paths::settings_file();
+        // a file with a typo was never read: keep it, or everything the user set in it is gone
+        if let Some(Err(e)) = Settings::load() {
+            log::warn!("settings.toml could not be read ({e}): kept as settings.toml.bak");
+            std::fs::copy(&path, path.with_extension("toml.bak"))?;
+        }
+        crate::paths::write_atomic(&path, self.to_toml().as_bytes())
     }
 
     /// The look keys as overrides of rustyfiles' settings.
