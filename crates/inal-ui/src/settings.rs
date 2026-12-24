@@ -91,6 +91,8 @@ pub struct Settings {
     pub right_click_menu: bool,
     /// Ask for confirmation before closing a tab with a running process or active agent.
     pub confirm_close_busy: bool,
+    /// Let Ctrl+A select the command line in Unix/WSL shells too (off sends Ctrl+A as start of line).
+    pub ctrl_a_selects_line: bool,
     /// Enable coding font ligatures (`=>`, `!=`, `->`) in the terminal.
     pub font_ligatures: bool,
     /// Tab titles follow the tab: the running command, a title the program set, else the working folder's name. Off: an
@@ -148,6 +150,7 @@ impl Default for Settings {
             sound_only_background: true,
             right_click_menu: false,
             confirm_close_busy: true,
+            ctrl_a_selects_line: false,
             font_ligatures: false,
             dynamic_tab_titles: true,
             padding: 12,

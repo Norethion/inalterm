@@ -392,6 +392,8 @@ if [ -n "${ZSH_VERSION:-}" ]; then
         add-zsh-hook precmd __inalterm_precmd
         add-zsh-hook preexec __inalterm_preexec
     fi
+    bindkey '^[[1;5C' forward-word 2>/dev/null || true
+    bindkey '^[[1;5D' backward-word 2>/dev/null || true
 elif [ -n "${BASH_VERSION:-}" ]; then
     __inalterm_precmd() {
         local ec=$?
@@ -418,8 +420,10 @@ elif [ -n "${BASH_VERSION:-}" ]; then
         fi
     }
     # the user's own PROMPT_COMMAND runs while the flag is up, so the DEBUG trap does not take it for a command
-    PROMPT_COMMAND='__inalterm_in_prompt=1; __inalterm_precmd; '"${PROMPT_COMMAND:+$PROMPT_COMMAND; }"'__inalterm_in_prompt=""
+    PROMPT_COMMAND='__inalterm_in_prompt=1; __inalterm_precmd; '"${PROMPT_COMMAND:+$PROMPT_COMMAND; }"'__inalterm_in_prompt=""'
     trap '__inalterm_preexec' DEBUG
+    bind '"\e[1;5C": forward-word' 2>/dev/null || true
+    bind '"\e[1;5D": backward-word' 2>/dev/null || true
 fi
 "#;
 
