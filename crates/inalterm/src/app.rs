@@ -3046,6 +3046,15 @@ impl Render for Workspace {
             .bg(window_bg)
             .font_family(ui_font)
             .text_color(p.text)
+            // before the terminal, which has the keyboard while a menu is open and would send Esc to its program
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                let open = this.menu.as_ref().is_some_and(|m| !m.closing) || this.ctx_menu.as_ref().is_some_and(|m| !m.closing);
+                if open && e.keystroke.key == "escape" {
+                    this.close_menu(cx);
+                    this.close_ctx_menu(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if let Some(pending) = this.pending_close.as_ref() {
                     let (pane, item) = (pending.pane, pending.item);
@@ -3064,11 +3073,6 @@ impl Render for Workspace {
                         }
                         _ => {}
                     }
-                    return;
-                }
-                if this.ctx_menu.as_ref().is_some_and(|m| !m.closing) && e.keystroke.key == "escape" {
-                    this.close_ctx_menu(cx);
-                    cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &keys::NewTab, window, cx| this.open_terminal(None, None, window, cx)))
