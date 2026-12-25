@@ -1919,14 +1919,11 @@ impl TerminalView {
 
         frame.mouse_cursor = if self.hover.is_some() {
             CursorStyle::PointingHand
-        } else if self.scrollbar_hover
-            || self.scrollbar_drag.is_some()
-            || (mode.intersects(TermMode::MOUSE_MODE) && !window.modifiers().shift)
-        {
-            // the scrollbar, or a program that takes the mouse (Shift selects text there)
-            CursorStyle::Arrow
-        } else {
+        } else if self.drag.as_ref().is_some_and(|d| d.started) {
+            // the I-beam only while selecting text
             CursorStyle::IBeam
+        } else {
+            CursorStyle::Arrow
         };
 
         let locked_for = locked_at.elapsed();
@@ -2233,9 +2230,12 @@ impl TerminalView {
         }
         if let Some(drag) = self.drag.take()
             && drag.started
-            && Settings::get(cx).copy_on_select
         {
-            self.copy(cx);
+            // the pointer changes back
+            cx.notify();
+            if Settings::get(cx).copy_on_select {
+                self.copy(cx);
+            }
         }
     }
 
