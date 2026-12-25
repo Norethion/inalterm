@@ -192,43 +192,81 @@ pub fn dib_to_rgba(dib: &[u8]) -> Result<image::RgbaImage, String> {
     image::RgbaImage::from_raw(w as u32, h as u32, out).ok_or_else(bad)
 }
 
+/// The clipboard, open until this is dropped.
+#[cfg(windows)]
+struct Open;
+
+#[cfg(windows)]
+impl Open {
+    /// Opens the clipboard, waiting up to 200 ms: another program (a clipboard manager, remote desktop) often has it for
+    /// a moment right after a copy. `None` when it is still taken then.
+    fn wait() -> Option<Self> {
+        for i in 0..20 {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if unsafe { windows::Win32::System::DataExchange::OpenClipboard(None) }.is_ok() {
+                return Some(Self);
+            }
+        }
+        log::warn!("the clipboard is in use by another program");
+        None
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::System::DataExchange::CloseClipboard() };
+    }
+}
+
+#[cfg(windows)]
+unsafe fn bytes(h: windows::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    let g = windows::Win32::Foundation::HGLOBAL(h.0);
+    let size = unsafe { GlobalSize(g) };
+    let p = unsafe { GlobalLock(g) } as *const u8;
+    if p.is_null() || size == 0 {
+        return None;
+    }
+    let v = unsafe { std::slice::from_raw_parts(p, size) }.to_vec();
+    let _ = unsafe { GlobalUnlock(g) };
+    Some(v)
+}
+
+/// The clipboard's text. gpui tries to open the clipboard once and gives nothing when another program has it at that
+/// moment, so the paste was lost: then it is read here, with a short wait.
+pub fn text(cx: &gpui_kit::App) -> Option<String> {
+    cx.read_from_clipboard().map_or_else(read_text, |item| item.text())
+}
+
+#[cfg(windows)]
+fn read_text() -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    let _open = Open::wait()?;
+    let b = unsafe { bytes(windows::Win32::System::DataExchange::GetClipboardData(CF_UNICODETEXT).ok()?) }?;
+    let wide: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
+    Some(String::from_utf16_lossy(&wide)).filter(|t| !t.is_empty())
+}
+
+#[cfg(not(windows))]
+fn read_text() -> Option<String> {
+    None
+}
+
 /// What the clipboard has besides text: PNG, then CF_DIBV5, then CF_DIB, then CF_HDROP. `None` when it has none of
 /// them or could not be opened.
 #[cfg(windows)]
 pub fn read_other() -> Option<Other> {
-    use windows::Win32::Foundation::{HANDLE, HGLOBAL};
-    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW};
-    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable, RegisterClipboardFormatW};
     use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
     const CF_DIB: u32 = 8;
     const CF_HDROP: u32 = 15;
     const CF_DIBV5: u32 = 17;
 
-    unsafe fn bytes(h: HANDLE) -> Option<Vec<u8>> {
-        let g = HGLOBAL(h.0);
-        let size = unsafe { GlobalSize(g) };
-        let p = unsafe { GlobalLock(g) } as *const u8;
-        if p.is_null() || size == 0 {
-            return None;
-        }
-        let v = unsafe { std::slice::from_raw_parts(p, size) }.to_vec();
-        let _ = unsafe { GlobalUnlock(g) };
-        Some(v)
-    }
-
+    let _open = Open::wait()?;
     unsafe {
-        // another program may hold the clipboard for a moment
-        let mut open = false;
-        for _ in 0..5 {
-            if OpenClipboard(None).is_ok() {
-                open = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !open {
-            return None;
-        }
         let png_format = RegisterClipboardFormatW(windows::core::w!("PNG"));
         let mut found = None;
         if png_format != 0 && IsClipboardFormatAvailable(png_format).is_ok()
@@ -259,7 +297,6 @@ pub fn read_other() -> Option<Other> {
                 found = Some(Other::Files(paths));
             }
         }
-        let _ = CloseClipboard();
         found
     }
 }
