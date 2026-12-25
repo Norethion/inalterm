@@ -94,7 +94,21 @@ fn main() {
         keys::set_menus(cx);
         palette::bind_keys(cx);
         cx.observe_global::<inal_ui::Settings>(keys::apply_keybindings).detach();
-        cx.on_action(|_: &keys::Quit, cx| cx.quit());
+        cx.on_action(|_: &keys::Quit, cx| {
+            cx.defer(|cx| {
+                handoff::mark_quitting(cx);
+                handoff::save_all_windows(true, cx);
+                cx.quit();
+            });
+        });
+        cx.on_app_quit(|cx| {
+            if !handoff::is_quitting(cx) {
+                handoff::mark_quitting(cx);
+                handoff::save_all_windows(true, cx);
+            }
+            async {}
+        })
+        .detach();
 
         let mut updates = look::watch::watch(theme_arg, first.clone());
         cx.spawn(async move |cx| {
@@ -128,6 +142,16 @@ fn main() {
                         continue;
                     }
                     open_main_window(app::Start::Layout { layout: w.layout, window: w.window }, cx);
+                }
+            }
+            None if matches!(start, app::Start::Restore) => {
+                let windows = state::State::load().saved_windows();
+                if !windows.is_empty() {
+                    for w in windows {
+                        open_main_window(app::Start::Layout { layout: w.layout, window: w.window }, cx);
+                    }
+                } else {
+                    open_main_window(app::Start::Restore, cx);
                 }
             }
             None => open_main_window(start, cx),

@@ -40,10 +40,85 @@ pub struct Workspaces(pub Vec<(AnyWindowHandle, WeakEntity<Workspace>)>);
 
 impl Global for Workspaces {}
 
+/// Set once the app begins quitting or restarting so individual window close hooks do not overwrite the full saved
+/// session with a partial list.
+#[derive(Default)]
+struct Quitting(bool);
+
+impl Global for Quitting {}
+
+pub fn mark_quitting(cx: &mut App) {
+    cx.default_global::<Quitting>().0 = true;
+}
+
+pub fn is_quitting(cx: &App) -> bool {
+    cx.try_global::<Quitting>().is_some_and(|q| q.0)
+}
+
 pub fn register(window: AnyWindowHandle, ws: WeakEntity<Workspace>, cx: &mut App) {
     let list = &mut cx.default_global::<Workspaces>().0;
     list.retain(|(_, w)| w.upgrade().is_some());
     list.push((window, ws));
+}
+
+pub fn unregister(window: AnyWindowHandle, cx: &mut App) {
+    if cx.has_global::<Workspaces>() {
+        cx.global_mut::<Workspaces>().0.retain(|(h, ws)| *h != window && ws.upgrade().is_some());
+    }
+}
+
+pub fn other_live_windows(exclude: AnyWindowHandle, cx: &App) -> usize {
+    cx.try_global::<Workspaces>().map_or(0, |w| {
+        w.0.iter()
+            .filter(|(h, ws)| *h != exclude && ws.upgrade().is_some_and(|ws| !ws.read(cx).is_quake()))
+            .count()
+    })
+}
+
+/// Captures every live non-quake window's layout and position into `state.toml` (synchronously on quit).
+pub fn save_all_windows(sync: bool, cx: &mut App) {
+    let list = {
+        let entries = &mut cx.default_global::<Workspaces>().0;
+        entries.retain(|(_, w)| w.upgrade().is_some());
+        entries.clone()
+    };
+    let mut windows = Vec::new();
+    let mut sidebar: Option<(bool, f32)> = None;
+    for (handle, ws) in list {
+        let Some(ws) = ws.upgrade() else { continue };
+        if ws.read(cx).is_quake() {
+            continue;
+        }
+        let captured = handle
+            .update(cx, |_, window, cx| {
+                let ws_ref = ws.read(cx);
+                (ws_ref.capture_window_state(window, cx), ws_ref.sidebar_prefs())
+            })
+            .unwrap_or_else(|_| {
+                let ws_ref = ws.read(cx);
+                (ws_ref.capture_cached_window_state(cx), ws_ref.sidebar_prefs())
+            });
+        if sidebar.is_none() {
+            sidebar = Some(captured.1);
+        }
+        windows.push(captured.0);
+    }
+    if windows.is_empty() {
+        return;
+    }
+    let (sidebar_open, sidebar_width) = sidebar.unwrap_or((false, crate::state::DEFAULT_SIDEBAR));
+    let state = crate::state::State {
+        window: windows[0].window,
+        sidebar_open,
+        sidebar_width,
+        layout: Some(windows[0].layout.clone()),
+        windows,
+    };
+    if sync {
+        state.save_sync();
+    } else {
+        state.save();
+    }
 }
 
 fn path() -> std::path::PathBuf {
@@ -65,6 +140,7 @@ pub fn take() -> Option<Handoff> {
 
 /// Restarts inalterm, keeping every running program. With `update`, the downloaded update is applied on the way.
 pub fn restart(update: bool, cx: &mut App) {
+    mark_quitting(cx);
     let list = cx.default_global::<Workspaces>().0.clone();
     let mut windows = Vec::new();
     for (handle, ws) in list {

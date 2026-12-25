@@ -294,6 +294,7 @@ impl TerminalView {
         let profile_cwd = shell.as_ref().and_then(|s| s.cwd.clone()).filter(|p| p.is_dir());
         let cwd = opts.cwd.clone().filter(|p| p.is_dir()).or(profile_cwd).or_else(|| (!is_wsl).then(home_dir).flatten());
         let name = opts.name.clone().filter(|n| !n.trim().is_empty()).map(SharedString::from);
+        let tab_color = opts.tab_color;
         let focus_handle = cx.focus_handle();
         let subs = vec![
             cx.observe_global::<Theme>(|this, cx| {
@@ -334,7 +335,7 @@ impl TerminalView {
             cmd_osc_title: false,
             dynamic_titles: Settings::get(cx).dynamic_tab_titles,
             has_shell_marks: false,
-            tab_color: None,
+            tab_color,
             cwd,
             font_size: None,
             engine: None,

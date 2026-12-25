@@ -107,6 +107,8 @@ pub struct SpawnOptions {
     pub attach: Option<String>,
     /// A name the user gave the tab (kept in place of the program's title).
     pub name: Option<String>,
+    /// Optional accent colour tag set by the user for this tab.
+    pub tab_color: Option<gpui_kit::Hsla>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

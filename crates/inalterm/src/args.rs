@@ -17,6 +17,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Args {
     let mut out = Args::default();
     let mut it = args.into_iter().peekable();
     while let Some(a) = it.next() {
+        // macOS LaunchServices passes `-psn_0_...` when launching an app bundle from Finder/Spotlight/Dock.
+        if a.starts_with("-psn_") {
+            continue;
+        }
         if !a.starts_with("--") {
             if out.cwd.is_none() && !a.is_empty() {
                 out.cwd = Some(PathBuf::from(a));
@@ -66,5 +70,10 @@ mod tests {
     fn unknown_and_missing_values_are_ignored() {
         assert_eq!(p(&["--future", "--lang"]), Args::default());
         assert_eq!(p(&["--lang", "--theme", "dark"]).theme.as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn macos_psn_arg_is_ignored() {
+        assert_eq!(p(&["-psn_0_123456"]), Args::default());
     }
 }

@@ -111,13 +111,39 @@ impl PaneItem for TerminalItem {
 
     fn persist_id(&self, cx: &App) -> Option<String> {
         let t = self.term(cx).read(cx);
-        let key = terminal_key(t.shell().map(|s| s.id.as_str()).unwrap_or(""), t.cwd().as_deref(), t.session_id());
-        Some(match t.name() {
-            // the name last: a '|' in it is the only one it can't hold
-            Some(n) => format!("{key}{}|{}", if t.session_id().is_some() { "" } else { "|" }, n.replace('|', "/")),
-            None => key,
-        })
+        let shell = t.shell().map(|s| s.id.as_str()).unwrap_or("");
+        let cwd = t.cwd();
+        let session = t.session_id();
+        let name = t.name();
+        match t.tab_color() {
+            Some(col) => {
+                let cwd_str = cwd.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                let sess_str = session.unwrap_or_default();
+                let name_str = name.map(|n| n.replace('|', "/")).unwrap_or_default();
+                Some(format!("terminal|{shell}|{cwd_str}|{sess_str}|{name_str}|{}", hsla_to_hex(col)))
+            }
+            None => {
+                let key = terminal_key(shell, cwd.as_deref(), session.clone());
+                Some(match name {
+                    // the name last: a '|' in it is the only one it can't hold
+                    Some(n) => format!("{key}{}|{}", if session.is_some() { "" } else { "|" }, n.replace('|', "/")),
+                    None => key,
+                })
+            }
+        }
     }
+}
+
+/// Converts an `Hsla` colour into an uppercase 6-digit `RRGGBB` hex string.
+fn hsla_to_hex(c: Hsla) -> String {
+    let rgb = c.to_rgb();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("{:02X}{:02X}{:02X}", byte(rgb.r), byte(rgb.g), byte(rgb.b))
+}
+
+/// Parses a 6-digit `RRGGBB` hex string into `0xRRGGBB`.
+fn parse_hex_color(s: &str) -> Option<u32> {
+    (s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit())).then(|| u32::from_str_radix(s, 16).ok()).flatten()
 }
 
 /// A terminal as saved in a layout: "terminal|<shell id>|<folder>|<session>" (a Windows path never holds '|'; the
@@ -133,7 +159,7 @@ pub fn terminal_key(shell: &str, cwd: Option<&Path>, session: Option<String>) ->
 /// What a saved layout key is.
 #[derive(Debug, PartialEq)]
 pub enum Saved {
-    Terminal { shell: String, cwd: Option<PathBuf>, session: Option<String>, name: Option<String> },
+    Terminal { shell: String, cwd: Option<PathBuf>, session: Option<String>, name: Option<String>, color: Option<u32> },
     Settings,
     Extensions,
 }
@@ -144,13 +170,14 @@ pub fn parse_key(key: &str) -> Option<Saved> {
         "extensions" => return Some(Saved::Extensions),
         _ => {}
     }
-    let mut parts = key.splitn(5, '|');
+    let mut parts = key.splitn(6, '|');
     (parts.next()? == "terminal").then_some(())?;
     let shell = parts.next().unwrap_or("").to_string();
     let cwd = parts.next().filter(|c| !c.is_empty()).map(PathBuf::from);
     let session = parts.next().filter(|s| !s.is_empty()).map(String::from);
     let name = parts.next().filter(|s| !s.is_empty()).map(String::from);
-    Some(Saved::Terminal { shell, cwd, session, name })
+    let color = parts.next().and_then(parse_hex_color);
+    Some(Saved::Terminal { shell, cwd, session, name, color })
 }
 
 /// A page (settings, extensions) shown in a tab.
@@ -186,18 +213,42 @@ impl<V: Render + Focusable> PaneItem for PageItem<V> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Saved, parse_key, terminal_key};
+    use super::{Saved, hsla_to_hex, parse_hex_color, parse_key, terminal_key};
+    use gpui_kit::{Hsla, rgb};
     use std::path::{Path, PathBuf};
 
     #[test]
     fn keys_round_trip() {
         let k = terminal_key("wsl:Ubuntu", Some(Path::new(r"C:\a b\c")), None);
-        assert_eq!(parse_key(&k), Some(Saved::Terminal { shell: "wsl:Ubuntu".into(), cwd: Some(PathBuf::from(r"C:\a b\c")), session: None, name: None }));
-        assert_eq!(parse_key(&terminal_key("", None, None)), Some(Saved::Terminal { shell: String::new(), cwd: None, session: None, name: None }));
+        assert_eq!(parse_key(&k), Some(Saved::Terminal { shell: "wsl:Ubuntu".into(), cwd: Some(PathBuf::from(r"C:\a b\c")), session: None, name: None, color: None }));
+        assert_eq!(parse_key(&terminal_key("", None, None)), Some(Saved::Terminal { shell: String::new(), cwd: None, session: None, name: None, color: None }));
         let k = terminal_key("pwsh", Some(Path::new(r"C:\x")), Some("0.1.3-a-b#42".into()));
-        assert_eq!(parse_key(&k), Some(Saved::Terminal { shell: "pwsh".into(), cwd: Some(PathBuf::from(r"C:\x")), session: Some("0.1.3-a-b#42".into()), name: None }));
-        assert_eq!(parse_key("terminal|pwsh|C:\\x||dev server"), Some(Saved::Terminal { shell: "pwsh".into(), cwd: Some(PathBuf::from(r"C:\x")), session: None, name: Some("dev server".into()) }));
+        assert_eq!(parse_key(&k), Some(Saved::Terminal { shell: "pwsh".into(), cwd: Some(PathBuf::from(r"C:\x")), session: Some("0.1.3-a-b#42".into()), name: None, color: None }));
+        assert_eq!(parse_key("terminal|pwsh|C:\\x||dev server"), Some(Saved::Terminal { shell: "pwsh".into(), cwd: Some(PathBuf::from(r"C:\x")), session: None, name: Some("dev server".into()), color: None }));
         assert_eq!(parse_key("settings"), Some(Saved::Settings));
         assert_eq!(parse_key("nonsense"), None);
+    }
+
+    #[test]
+    fn keys_round_trip_colors() {
+        assert_eq!(
+            parse_key("terminal|zsh|/tmp|||4CC2FF"),
+            Some(Saved::Terminal { shell: "zsh".into(), cwd: Some(PathBuf::from("/tmp")), session: None, name: None, color: Some(0x4CC2FF) })
+        );
+        assert_eq!(
+            parse_key(r"terminal|pwsh|C:\x||API|5CCB5F"),
+            Some(Saved::Terminal { shell: "pwsh".into(), cwd: Some(PathBuf::from(r"C:\x")), session: None, name: Some("API".into()), color: Some(0x5CCB5F) })
+        );
+        assert_eq!(
+            parse_key(r"terminal|pwsh|C:\x|sess#1|API|FF5D73"),
+            Some(Saved::Terminal { shell: "pwsh".into(), cwd: Some(PathBuf::from(r"C:\x")), session: Some("sess#1".into()), name: Some("API".into()), color: Some(0xFF5D73) })
+        );
+        assert_eq!(
+            parse_key("terminal|zsh|/tmp|||nothex"),
+            Some(Saved::Terminal { shell: "zsh".into(), cwd: Some(PathBuf::from("/tmp")), session: None, name: None, color: None })
+        );
+        let c: Hsla = rgb(0x4CC2FF).into();
+        let hex = hsla_to_hex(c);
+        assert_eq!(parse_hex_color(&hex), Some(0x4CC2FF));
     }
 }

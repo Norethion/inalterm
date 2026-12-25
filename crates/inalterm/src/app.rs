@@ -284,6 +284,10 @@ impl Workspace {
     pub fn new(start: Start, state: State, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = home();
         let quake = matches!(start, Start::Quake(_));
+        let layout_window = match &start {
+            Start::Layout { window, .. } => *window,
+            _ => None,
+        };
         let (cwd, layout, detached_item) = match start {
             Start::Folder(cwd) => (cwd.filter(|p| p.is_dir()), None, None),
             Start::Item { item, .. } => (None, None, Some(item)),
@@ -357,18 +361,31 @@ impl Workspace {
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             if let Some(ws) = weak.upgrade() {
+                let handle = window.window_handle();
+                let is_last = crate::handoff::other_live_windows(handle, cx) == 0;
+                let quitting = crate::handoff::is_quitting(cx);
+                let is_quake = ws.read(cx).is_quake();
                 ws.update(cx, |ws, cx| {
                     ws.close_drag_ghost(cx);
-                    ws.save_state(window, cx);
+                    if !quitting && !is_quake && is_last {
+                        ws.save_state_sync(window, cx);
+                    }
                     // while the window still has its handle (detaching later works on a destroyed window)
                     ws.glass.stop();
                 });
+                if !quitting && !is_quake && !is_last {
+                    crate::handoff::unregister(handle, cx);
+                    cx.defer(|cx| crate::handoff::save_all_windows(false, cx));
+                }
             }
             true
         });
 
         // the tree starts closed unless Settings says otherwise; its width is remembered
         let mut state = state;
+        if let Some(w) = layout_window {
+            state.window = Some(w);
+        }
         state.sidebar_open = Settings::get(cx).show_file_tree && !quake;
         tree.update(cx, |t, cx| t.set_shown(state.sidebar_open, cx));
         let open = if state.sidebar_open { state.sidebar_width } else { 0. };
@@ -924,12 +941,21 @@ impl Workspace {
         match e {
             PaneGroupEvent::Empty => {
                 self.close_drag_ghost(cx);
-                self.save_state(window, cx);
+                if !crate::handoff::is_quitting(cx) && !self.quake {
+                    let handle = window.window_handle();
+                    if crate::handoff::other_live_windows(handle, cx) == 0 {
+                        self.save_state_sync(window, cx);
+                    } else {
+                        crate::handoff::unregister(handle, cx);
+                        cx.defer(|cx| crate::handoff::save_all_windows(false, cx));
+                    }
+                }
                 self.glass.stop();
                 window.remove_window();
             }
             PaneGroupEvent::ActiveItemChanged => {
                 self.sync_active(window, cx);
+                self.save_soon(cx);
                 cx.notify();
             }
             PaneGroupEvent::NewTabRequested { .. } => self.open_terminal(None, None, window, cx),
@@ -1163,9 +1189,16 @@ impl Workspace {
                     let t = term.read(cx);
                     (t.name().map(|n| n.to_string()), t.tab_color())
                 };
-                if let Some(entry) = self.terms.iter_mut().find(|t| t.term.entity_id() == term_id) {
+                let mut changed = false;
+                if let Some(entry) = self.terms.iter_mut().find(|t| t.term.entity_id() == term_id)
+                    && (entry.snapshot.name != name || entry.snapshot.tab_color != tab_color)
+                {
                     entry.snapshot.name = name;
                     entry.snapshot.tab_color = tab_color;
+                    changed = true;
+                }
+                if changed {
+                    self.save_soon(cx);
                 }
                 if is_active {
                     self.refresh_title(window, cx);
@@ -1394,15 +1427,44 @@ impl Workspace {
         });
     }
 
-    /// Saves the layout a moment after the last change (a divider being dragged changes it many times).
+    /// Saves all open non-quake windows' layouts a moment after the last change (a divider being dragged changes it many times).
     fn save_soon(&mut self, cx: &mut Context<Self>) {
-        self.save_task = Some(cx.spawn(async move |this, cx| {
+        if self.quake {
+            return;
+        }
+        self.save_task = Some(cx.spawn(async move |_this, cx| {
             cx.background_executor().timer(Duration::from_millis(900)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.layout = Some(this.panes.read(cx).serialize(cx));
-                this.store();
-            });
+            cx.update(|cx| crate::handoff::save_all_windows(false, cx));
         }));
+    }
+
+    pub fn is_quake(&self) -> bool {
+        self.quake
+    }
+
+    pub fn sidebar_prefs(&self) -> (bool, f32) {
+        (self.state.sidebar_open, self.state.sidebar_width)
+    }
+
+    pub fn capture_window_state(&self, window: &Window, cx: &App) -> state::SavedWorkspace {
+        let (rect, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(b) => (b, false),
+            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
+        };
+        let saved_window = state::SavedWindow {
+            rect: state::Rect {
+                x: f32::from(rect.origin.x),
+                y: f32::from(rect.origin.y),
+                w: f32::from(rect.size.width),
+                h: f32::from(rect.size.height),
+            },
+            maximized,
+        };
+        state::SavedWorkspace { window: Some(saved_window), layout: self.panes.read(cx).serialize(cx) }
+    }
+
+    pub fn capture_cached_window_state(&self, cx: &App) -> state::SavedWorkspace {
+        state::SavedWorkspace { window: self.state.window, layout: self.panes.read(cx).serialize(cx) }
     }
 
     /// Lets every terminal of this window go to the session host (kept for the next start) and says where the window
@@ -1427,23 +1489,27 @@ impl Workspace {
     }
 
     fn save_state(&mut self, window: &Window, cx: &App) {
-        let (rect, maximized) = match window.window_bounds() {
-            WindowBounds::Windowed(b) => (b, false),
-            WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => (b, true),
-        };
-        self.state.window = Some(state::SavedWindow {
-            rect: state::Rect {
-                x: f32::from(rect.origin.x),
-                y: f32::from(rect.origin.y),
-                w: f32::from(rect.size.width),
-                h: f32::from(rect.size.height),
-            },
-            maximized,
-        });
-        let layout = self.panes.read(cx).serialize(cx);
-        self.state.layout = Some(layout);
+        if self.quake {
+            return;
+        }
+        let captured = self.capture_window_state(window, cx);
+        self.state.window = captured.window;
+        self.state.layout = Some(captured.layout.clone());
+        self.state.windows = vec![captured];
         self.save_task = None;
         self.store();
+    }
+
+    fn save_state_sync(&mut self, window: &Window, cx: &App) {
+        if self.quake {
+            return;
+        }
+        let captured = self.capture_window_state(window, cx);
+        self.state.window = captured.window;
+        self.state.layout = Some(captured.layout.clone());
+        self.state.windows = vec![captured];
+        self.save_task = None;
+        self.state.save_sync();
     }
 
     // ---- palette and menu ------------------------------------------------------------------------------------------
@@ -1915,6 +1981,7 @@ impl Workspace {
                                     this.close_ctx_menu(cx);
                                     if let Some(t) = wt.upgrade() {
                                         t.update(cx, |t, cx| t.set_tab_color(Some(col), cx));
+                                        this.save_soon(cx);
                                     }
                                 })),
                         );
@@ -1937,6 +2004,7 @@ impl Workspace {
                                 this.close_ctx_menu(cx);
                                 if let Some(t) = wt_clear.upgrade() {
                                     t.update(cx, |t, cx| t.set_tab_color(None, cx));
+                                    this.save_soon(cx);
                                 }
                             })),
                     );
@@ -2363,21 +2431,23 @@ impl Workspace {
                                         .child(t!("Cancel"))
                                         .on_click(cx.listener(|this, _, window, cx| this.cancel_close(window, cx))),
                                 )
-                                .child(
+                                .child({
+                                    let danger_bg: Hsla = if p.dark { rgb(0xC42B1C).into() } else { p.danger };
+                                    let danger_hover: Hsla = if p.dark { rgb(0xD13438).into() } else { Hsla { a: 0.9, ..p.danger } };
                                     div()
                                         .id("close-confirm-ok")
                                         .px(px(12.))
                                         .py(px(6.))
                                         .rounded(px(7.))
-                                        .bg(p.danger)
+                                        .bg(danger_bg)
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(gpui_kit::white())
                                         .cursor_pointer()
-                                        .hover(|s| s.opacity(0.9))
+                                        .hover(move |s| s.bg(danger_hover))
                                         .child(t!("Close tab"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.confirm_close(window, cx))),
-                                ),
+                                        .on_click(cx.listener(|this, _, window, cx| this.confirm_close(window, cx)))
+                                }),
                         ),
                 )
                 .into_any_element(),
@@ -2979,9 +3049,20 @@ fn make_extensions(window: &mut Window, cx: &mut App) -> (Box<dyn PaneItem>, Mad
 /// An item from a saved layout. A terminal whose folder is gone starts in the home folder.
 fn make_saved(key: &str, made: &Rc<std::cell::RefCell<Vec<Made>>>, window: &mut Window, cx: &mut App) -> Option<Box<dyn PaneItem>> {
     let (item, m) = match parse_key(key)? {
-        Saved::Terminal { shell, cwd, session, name } => {
+        Saved::Terminal { shell, cwd, session, name, color } => {
             let shell = (!shell.is_empty()).then(|| shells::find(&shell, cx).or_else(|| inal_term::pick_shell(&shell))).flatten();
-            make_terminal(SpawnOptions { shell, cwd: cwd.filter(|c| c.is_dir()), attach: session, name, ..Default::default() }, window, cx)
+            make_terminal(
+                SpawnOptions {
+                    shell,
+                    cwd: cwd.filter(|c| c.is_dir()),
+                    attach: session,
+                    name,
+                    tab_color: color.map(|hex| rgb(hex).into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
         }
         Saved::Settings => make_settings(window, cx),
         Saved::Extensions => make_extensions(window, cx),

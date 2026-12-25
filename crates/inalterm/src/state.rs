@@ -27,6 +27,12 @@ pub struct SavedWindow {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWorkspace {
+    pub window: Option<SavedWindow>,
+    pub layout: inal_panes::SerializedLayout,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
     pub window: Option<SavedWindow>,
@@ -34,11 +40,14 @@ pub struct State {
     pub sidebar_width: f32,
     /// The splits and tabs of the last window closed.
     pub layout: Option<inal_panes::SerializedLayout>,
+    /// All open windows at the time state was saved (empty falls back to `layout` + `window`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWorkspace>,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { window: None, sidebar_open: true, sidebar_width: DEFAULT_SIDEBAR, layout: None }
+        Self { window: None, sidebar_open: true, sidebar_width: DEFAULT_SIDEBAR, layout: None, windows: Vec::new() }
     }
 }
 
@@ -51,6 +60,18 @@ impl State {
         std::fs::read_to_string(inal_ui::paths::state_file()).map(|t| State::parse(&t)).unwrap_or_default()
     }
 
+    /// All saved windows to restore, falling back to the legacy single `layout` + `window` fields when `windows` is
+    /// empty.
+    pub fn saved_windows(&self) -> Vec<SavedWorkspace> {
+        if !self.windows.is_empty() {
+            return self.windows.clone();
+        }
+        match &self.layout {
+            Some(layout) => vec![SavedWorkspace { window: self.window, layout: layout.clone() }],
+            None => Vec::new(),
+        }
+    }
+
     /// Saves on a thread of its own.
     pub fn save(&self) {
         let text = toml::to_string_pretty(self).unwrap_or_default();
@@ -59,6 +80,15 @@ impl State {
                 log::warn!("saving state.toml: {e}");
             }
         });
+    }
+
+    /// Writes `state.toml` synchronously on the calling thread (used on quit / last-window close so exiting never
+    /// drops a pending background write).
+    pub fn save_sync(&self) {
+        let text = toml::to_string_pretty(self).unwrap_or_default();
+        if let Err(e) = inal_ui::paths::write_atomic(&inal_ui::paths::state_file(), text.as_bytes()) {
+            log::warn!("saving state.toml: {e}");
+        }
     }
 }
 
@@ -95,6 +125,7 @@ mod tests {
             sidebar_open: false,
             sidebar_width: 300.,
             layout: None,
+            windows: Vec::new(),
         };
         assert_eq!(State::parse(&toml::to_string_pretty(&s).unwrap()), s);
     }
@@ -115,6 +146,42 @@ mod tests {
             ..State::default()
         };
         assert_eq!(State::parse(&toml::to_string_pretty(&s).unwrap()), s);
+        assert_eq!(s.saved_windows().len(), 1);
+    }
+
+    #[test]
+    fn multi_window_round_trip_and_fallback() {
+        use inal_panes::{SerializedLayout, SerializedNode};
+        let layout_a = SerializedLayout {
+            active: 0,
+            root: SerializedNode::Pane { active: 0, items: vec!["terminal|zsh|/tmp".into()] },
+        };
+        let layout_b = SerializedLayout {
+            active: 0,
+            root: SerializedNode::Pane { active: 1, items: vec!["terminal|zsh|/".into(), "settings".into()] },
+        };
+        let s = State {
+            window: Some(SavedWindow { rect: Rect { x: 0., y: 0., w: 800., h: 600. }, maximized: false }),
+            layout: Some(layout_a.clone()),
+            windows: vec![
+                SavedWorkspace {
+                    window: Some(SavedWindow { rect: Rect { x: 0., y: 0., w: 800., h: 600. }, maximized: false }),
+                    layout: layout_a.clone(),
+                },
+                SavedWorkspace {
+                    window: Some(SavedWindow { rect: Rect { x: 100., y: 50., w: 900., h: 700. }, maximized: true }),
+                    layout: layout_b.clone(),
+                },
+            ],
+            ..State::default()
+        };
+        let parsed = State::parse(&toml::to_string_pretty(&s).unwrap());
+        assert_eq!(parsed, s);
+        assert_eq!(parsed.saved_windows().len(), 2);
+        assert_eq!(parsed.saved_windows()[1].layout, layout_b);
+
+        let legacy = State { layout: Some(layout_a.clone()), ..State::default() };
+        assert_eq!(legacy.saved_windows(), vec![SavedWorkspace { window: None, layout: layout_a }]);
     }
 
     #[test]
