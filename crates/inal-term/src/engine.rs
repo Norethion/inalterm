@@ -12,7 +12,7 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, Term};
-use alacritty_terminal::vte::ansi::CursorStyle;
+use alacritty_terminal::vte::ansi::{CursorStyle, Processor};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 #[cfg(windows)]
@@ -57,7 +57,7 @@ pub struct Shared {
     /// A session's earlier output is being replayed (a window attached): its queries were answered long ago and its
     /// bells rang, so neither happens again.
     pub replaying: AtomicBool,
-    /// The history's size limit (the scrollback setting): once it is full, lines drop off the top (0: not tracked).
+    /// The history's size limit (the scrollback setting): once it is full, lines drop off the top.
     pub history_limit: AtomicUsize,
 }
 
@@ -92,44 +92,27 @@ pub fn xtversion() -> String {
     format!("\x1bP>|inalterm {}\x1b\\", env!("CARGO_PKG_VERSION"))
 }
 
-/// Runs `advance` (the parser on some output) and tells how many lines it pushed off the top of a full history, so
-/// that line numbers kept from before (the command marks) can move up by as many. alacritty keeps no count of them:
-/// the rows at the top of the screen are looked for in the history afterwards, near as many rows up as the output had
-/// line feeds. 0 when the history was not full (`limit` is its size; 0 turns this off) or on the alternate screen.
-pub(crate) fn advance_counting_drops<T: EventListener>(t: &mut Term<T>, limit: usize, line_feeds: usize, advance: impl FnOnce(&mut Term<T>)) -> usize {
-    use alacritty_terminal::grid::Row;
-    use alacritty_terminal::index::Line;
+/// Output is parsed in pieces of this many bytes, with room for as many lines above a full history.
+const ROOM: usize = 4096;
+
+/// Parses some output and tells how many lines it pushed off the top of a full history, so that line numbers kept from
+/// before (the command marks) can move up by as many. alacritty keeps no count of them: the history gets some room above
+/// its `limit` meanwhile, and what is in there afterwards is counted and dropped. A program on the alternate screen
+/// leaves the history alone; lines that went into the room before it are counted once it is back.
+pub(crate) fn advance_counting_drops<T: EventListener>(t: &mut Term<T>, parser: &mut Processor, limit: usize, part: &[u8]) -> usize {
     use alacritty_terminal::term::TermMode;
-    use alacritty_terminal::term::cell::Cell;
-    let before = t.grid().history_size();
-    if limit == 0 || line_feeds == 0 || before < limit || t.mode().contains(TermMode::ALT_SCREEN) {
-        advance(t);
-        return 0;
+    let mut dropped = 0;
+    for piece in part.chunks(ROOM) {
+        if !t.mode().contains(TermMode::ALT_SCREEN) {
+            t.grid_mut().update_history(limit + ROOM);
+        }
+        parser.advance(t, piece);
+        if !t.mode().contains(TermMode::ALT_SCREEN) {
+            dropped += t.grid().history_size().saturating_sub(limit);
+            t.grid_mut().update_history(limit);
+        }
     }
-    // a few rows from the top of the screen that hold something (empty rows match anywhere)
-    let screen = t.grid().screen_lines();
-    let marks: Vec<(usize, Row<Cell>)> = (0..screen)
-        .map(|i| (i, t.grid()[Line(i as i32)].clone()))
-        .filter(|(_, r)| r.into_iter().any(|c| c.c != ' ' && c.c != '\0'))
-        .take(4)
-        .collect();
-    advance(t);
-    if marks.is_empty() || t.mode().contains(TermMode::ALT_SCREEN) {
-        return 0;
-    }
-    let g = t.grid();
-    let after = g.history_size();
-    // pushed up by `s` rows: each marked row is now `s` rows higher (those still on the screen may have been redrawn)
-    let fits = |s: usize| {
-        let gone: Vec<&(usize, Row<Cell>)> = marks.iter().filter(|(i, _)| *i < s).collect();
-        // (a row pushed further up than the history reaches is gone: it cannot be compared)
-        !gone.is_empty() && gone.iter().all(|(i, r)| s - i <= after && g[Line(*i as i32 - s as i32)] == *r)
-    };
-    let scrolled = (0..=64usize).flat_map(|d| [line_feeds.saturating_sub(d), line_feeds + d]).find(|s| *s > 0 && fits(*s));
-    // more output than the history holds pushes every marked row out of it, so none is left to compare: that much
-    // output scrolls, one row a line feed
-    let scrolled = scrolled.or_else(|| marks.iter().all(|(i, _)| line_feeds.saturating_sub(*i) > after).then_some(line_feeds));
-    scrolled.map_or(0, |s| s.saturating_sub(after.saturating_sub(before)))
+    dropped
 }
 
 /// The terminal's options: scrollback, cursor, the kitty keyboard protocol on, OSC 52 copy only (never read).
@@ -707,8 +690,7 @@ mod win {
         // a piece of output, telling the view how many lines fell off a full history meanwhile (before any mark after it)
         let advance_part = |parser: &mut Processor, t: &mut Term<Listener>, part: &[u8]| {
             let limit = shared.history_limit.load(Ordering::Relaxed);
-            let line_feeds = part.iter().filter(|b| **b == b'\n').count();
-            let dropped = super::advance_counting_drops(t, limit, line_feeds, |t| parser.advance(t, part));
+            let dropped = super::advance_counting_drops(t, parser, limit, part);
             if dropped > 0 {
                 let _ = tx.unbounded_send(EngineEvent::LinesDropped(dropped));
             }
@@ -1226,9 +1208,7 @@ mod drop_tests {
     }
 
     fn feed(t: &mut Term<VoidListener>, p: &mut Processor, limit: usize, text: &str) -> usize {
-        let bytes = text.as_bytes();
-        let feeds = bytes.iter().filter(|b| **b == b'\n').count();
-        advance_counting_drops(t, limit, feeds, |t| p.advance(t, bytes))
+        advance_counting_drops(t, p, limit, text.as_bytes())
     }
 
     fn lines(from: usize, to: usize) -> String {
@@ -1243,6 +1223,28 @@ mod drop_tests {
         assert_eq!(t.grid().history_size(), 10);
         assert_eq!(feed(&mut t, &mut p, 10, &lines(14, 17)), 3);
         assert_eq!(feed(&mut t, &mut p, 10, &lines(17, 40)), 23);
+    }
+
+    #[test]
+    fn rows_of_wrapped_lines_are_counted() {
+        let (mut t, mut p) = term(10);
+        feed(&mut t, &mut p, 10, &lines(0, 20));
+        // 50 characters take 3 rows; more of them than one piece of output holds
+        let wrapped = format!("{}\r\n", "x".repeat(50)).repeat(200);
+        assert_eq!(feed(&mut t, &mut p, 10, &wrapped), 600);
+        // and with no line feed at all
+        assert_eq!(feed(&mut t, &mut p, 10, &"y".repeat(20 * 8)), 7);
+        assert_eq!(t.grid().history_size(), 10);
+    }
+
+    #[test]
+    fn lines_before_and_after_a_full_screen_program_are_counted() {
+        let (mut t, mut p) = term(10);
+        feed(&mut t, &mut p, 10, &lines(0, 14));
+        let there = feed(&mut t, &mut p, 10, &format!("{}\x1b[?1049h{}", lines(0, 3), lines(0, 30)));
+        let back = feed(&mut t, &mut p, 10, &format!("{}\x1b[?1049l{}", lines(0, 30), lines(0, 4)));
+        assert_eq!((there, back), (0, 7));
+        assert_eq!(t.grid().history_size(), 10);
     }
 
     #[test]
