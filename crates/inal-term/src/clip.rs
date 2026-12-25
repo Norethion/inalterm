@@ -238,7 +238,16 @@ unsafe fn bytes(h: windows::Win32::Foundation::HANDLE) -> Option<Vec<u8>> {
 /// The clipboard's text. gpui tries to open the clipboard once and gives nothing when another program has it at that
 /// moment, so the paste was lost: then it is read here, with a short wait.
 pub fn text(cx: &gpui_kit::App) -> Option<String> {
-    cx.read_from_clipboard().map_or_else(read_text, |item| item.text())
+    cx.read_from_clipboard().map_or_else(read_text, |item| item_text(&item))
+}
+
+/// Files copied in Explorer are no text here: gpui would run their paths together, with no quotes and no space between
+/// them, while [`read_other`] and [`quote_paths_for`] paste them as a shell can take them.
+fn item_text(item: &gpui_kit::ClipboardItem) -> Option<String> {
+    if cfg!(windows) && !item.entries().iter().any(|e| matches!(e, gpui_kit::ClipboardEntry::String(_))) {
+        return None;
+    }
+    item.text()
 }
 
 #[cfg(windows)]
@@ -309,6 +318,17 @@ pub fn read_other() -> Option<Other> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn copied_files_are_not_taken_as_text() {
+        use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths};
+        let files = ClipboardEntry::ExternalPaths(ExternalPaths([PathBuf::from(r"C:\a b.txt"), PathBuf::from(r"C:\c.txt")].into_iter().collect()));
+        assert_eq!(item_text(&ClipboardItem { entries: vec![files.clone()] }), None);
+        let mut with_text = ClipboardItem::new_string("text".into());
+        with_text.entries.push(files);
+        assert_eq!(item_text(&with_text).as_deref(), Some("text"));
+    }
 
     /// A 2×2 DIB: red, green on the top row; blue, white below.
     fn dib(bpp: u16, top_down: bool, header: u32, bitfields: bool) -> Vec<u8> {
