@@ -343,6 +343,8 @@ struct Pane {
     pill_w: Motion,
     pill_set: bool,
     scroll: Motion,
+    /// The tab that was active when the wheel last scrolled the bar: until another one is, it may leave the view.
+    wheeled_at: Option<ItemId>,
     dim: Motion,
     closing: bool,
     /// The settled x and width of each tab (same order as `tabs`, 0 wide for closing ones), from the last render.
@@ -361,6 +363,7 @@ impl Pane {
             pill_w: Motion::at(PILL, 0.0),
             pill_set: false,
             scroll: Motion::at(springs::SMOOTH, 0.0),
+            wheeled_at: None,
             dim: Motion::at(springs::SMOOTH, 0.0),
             closing: false,
             xs: Vec::new(),
@@ -1470,7 +1473,7 @@ impl PaneGroup {
         let mut scroll_to = 0.0;
         if total > avail {
             scroll_to = pane.scroll.target();
-            if let Some(a) = active_pos {
+            if let Some(a) = active_pos.filter(|_| pane.wheeled_at != pane.active) {
                 if xs[a] < scroll_to {
                     scroll_to = xs[a];
                 } else if xs[a] + ws[a] > scroll_to + avail {
@@ -1498,6 +1501,17 @@ impl PaneGroup {
             .w_full()
             .overflow_hidden()
             .bg(f.bar_bg)
+            .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                let d = e.delta.pixel_delta(px(40.));
+                let by = f32::from(if d.x.abs() > d.y.abs() { d.x } else { d.y });
+                let (now, animate) = (this.now(), Theme::get(cx).animate());
+                if let Some(p) = this.pane_mut(id) {
+                    // the next frame keeps it within the tabs
+                    p.scroll.set_target(p.scroll.target() - by, now, animate);
+                    p.wheeled_at = p.active;
+                    cx.notify();
+                }
+            }))
             .on_drag_move::<DraggedTab>(cx.listener(move |this, e: &DragMoveEvent<DraggedTab>, _, cx| {
                 this.drag_over_bar(id, e, cx)
             }))
@@ -1533,12 +1547,16 @@ impl PaneGroup {
                 ),
         );
 
+        // tabs scrolled out on the right end before the buttons, not under them
+        let clip_w = if total > avail { BAR_PAD + avail.max(0.0) } else { bar_w };
+        let mut strip = div().absolute().top_0().bottom_0().left_0().w(px(clip_w)).overflow_hidden();
+
         // the pill
         if active_pos.is_some() {
             let px_ = BAR_PAD - scroll + pane.pill_x.value(now);
             let pw = pane.pill_w.value(now).max(0.0);
             let fill = if is_active { p.tab_active } else { Hsla { a: p.tab_active.a * 0.6, ..p.tab_active } };
-            bar = bar.child(
+            strip = strip.child(
                 div()
                     .absolute()
                     .top(px(TAB_TOP))
@@ -1670,8 +1688,9 @@ impl PaneGroup {
                     cx.new(|_| TabPreview { title: d.title, icon: d.icon, width: d.width })
                 });
             }
-            bar = bar.child(tab);
+            strip = strip.child(tab);
         }
+        bar = bar.child(strip);
 
         // "+" and its menu arrow, right after the tabs
         let plus_x = (tabs_end + 2.0).min(bar_w - BAR_PAD - 2.0 * BTN - if zoom_btn { BTN + 6.0 } else { 0.0 });

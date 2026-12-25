@@ -3327,6 +3327,9 @@ impl TerminalView {
             .map(|f| (f.query.clone(), f.missing, f.case_sensitive, f.use_regex, f.regex_invalid, f.total_matches, f.current_index))
             .unwrap_or_default();
         let empty = query.is_empty();
+        // a narrow pane: as wide as fits, without the count and the two switches where they would push the rest out
+        let width = self.geometry.map_or(310.0, |g| (f32::from(g.bounds.size.width) - 32.0).min(310.0));
+        let roomy = width >= 270.0;
         let status_text: Option<(String, Hsla)> = if empty {
             None
         } else if regex_invalid {
@@ -3371,7 +3374,7 @@ impl TerminalView {
                     .pl_3()
                     .pr_1()
                     .py_1()
-                    .min_w(px(310.0))
+                    .w(px(width))
                     .rounded_lg()
                     .bg(p.card_bg)
                     .border_1()
@@ -3383,8 +3386,11 @@ impl TerminalView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(24.0))
+                            .overflow_hidden()
                             .flex()
                             .items_center()
+                            .justify_start()
                             .px_1()
                             .font(mono)
                             .text_color(if empty { p.text_tertiary } else { p.text })
@@ -3392,9 +3398,11 @@ impl TerminalView {
                             .when(!empty, |d| d.child(query.clone()))
                             .child(div().w(px(1.5)).h(px(14.0)).ml(px(1.0)).bg(p.accent)),
                     )
-                    .when_some(status_text, |d, (txt, col)| d.child(div().text_xs().text_color(col).px_1().child(txt)))
-                    .child(toggle_btn("find-case", "Aa", case_sensitive, t!("Match case")).on_click(cx.listener(|this, _, _, cx| this.toggle_find_case(cx))))
-                    .child(toggle_btn("find-regex", ".*", use_regex, t!("Use regex")).on_click(cx.listener(|this, _, _, cx| this.toggle_find_regex(cx))))
+                    .when_some(status_text.filter(|_| roomy), |d, (txt, col)| d.child(div().text_xs().text_color(col).px_1().child(txt)))
+                    .when(roomy, |d| {
+                        d.child(toggle_btn("find-case", "Aa", case_sensitive, t!("Match case")).on_click(cx.listener(|this, _, _, cx| this.toggle_find_case(cx))))
+                            .child(toggle_btn("find-regex", ".*", use_regex, t!("Use regex")).on_click(cx.listener(|this, _, _, cx| this.toggle_find_regex(cx))))
+                    })
                     .child(
                         inal_ui::widgets::icon_button("find-prev", gpui_kit::assets::IconName::ChevronUp)
                             .tooltip(t!("Previous match"))

@@ -2031,6 +2031,10 @@ impl Workspace {
             .text_color(p.text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            // a window lower than the menu: it scrolls
+            .id("ctx-menu-panel")
+            .max_h(px((vh - 16.).max(0.)))
+            .overflow_y_scroll()
             .child(rows);
         let sub_panel = submenu_state.map(|(sub_y, items)| {
             const SUB_W: f32 = 264.;
@@ -2860,7 +2864,10 @@ impl Workspace {
 
         let viewport = window.viewport_size();
         let x = f32::from(at.x).clamp(8., (f32::from(viewport.width) - MENU_W - 8.).max(8.));
-        let y = f32::from(at.y) - (1. - v) * 8.;
+        // kept inside the window, and scrolled where it is lower than the menu: title 30, rows 32 each, footer 43
+        let vh = f32::from(viewport.height);
+        let est_h = 30. + 10. + list.len().max(1) as f32 * 32. + 43.;
+        let y = f32::from(at.y).min((vh - est_h - 8.).max(8.)) - (1. - v) * 8.;
         let shadow = BoxShadow { color: Hsla { a: 0.3 * fade, ..gpui_kit::black() }, offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(-6.), inset: false };
         let panel = div()
             .absolute()
@@ -2877,6 +2884,9 @@ impl Workspace {
             .shadow(vec![shadow])
             .text_color(p.text)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .id("shell-menu-panel")
+            .max_h(px((vh - 16.).max(0.)))
+            .overflow_y_scroll()
             .child(div().px(px(14.)).pt(px(9.)).pb(px(2.)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text_tertiary).child(t!("NEW TAB")))
             .child(items)
             .child(div().h(px(1.)).mx(px(10.)).bg(p.divider))

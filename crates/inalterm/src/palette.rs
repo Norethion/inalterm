@@ -24,6 +24,7 @@ pub const CONTEXT: &str = "Palette";
 /// added after them, so it wins.
 const FIELD: &str = "Palette > Input";
 const ROW_H: f32 = 36.;
+/// Rows shown at most; a low window shows fewer.
 const SHOWN: usize = 10;
 /// How far the panel rises as it opens.
 const RISE: f32 = 14.;
@@ -140,6 +141,8 @@ pub struct Palette {
     hits: Vec<(usize, Vec<Range<usize>>)>,
     selected: usize,
     scroll: usize,
+    /// Rows that fit the window now.
+    shown: usize,
     clock: Clock,
     appear: Motion,
     pill: Motion,
@@ -183,6 +186,7 @@ impl Palette {
             hits: Vec::new(),
             selected: 0,
             scroll: 0,
+            shown: rows_that_fit(window),
             clock,
             appear,
             pill: Motion::at(springs::SNAPPY, 0.),
@@ -281,8 +285,8 @@ impl Palette {
         let old_scroll = self.scroll;
         if at < self.scroll {
             self.scroll = at;
-        } else if at >= self.scroll + SHOWN {
-            self.scroll = at + 1 - SHOWN;
+        } else if at >= self.scroll + self.shown {
+            self.scroll = at + 1 - self.shown;
         }
         let now = self.clock.now();
         if self.scroll != old_scroll {
@@ -371,6 +375,12 @@ impl Palette {
     }
 }
 
+/// The rows that fit between the palette's field and its footer (about 100 px with their margins).
+fn rows_that_fit(window: &Window) -> usize {
+    let h = f32::from(window.viewport_size().height);
+    (((h * 0.89 - 108.) / ROW_H) as usize).clamp(1, SHOWN)
+}
+
 fn placeholder(mode: Mode) -> &'static str {
     match mode {
         Mode::Commands => t!("Type a command"),
@@ -403,8 +413,13 @@ impl Render for Palette {
         let top = (f32::from(viewport.height) * 0.11).max(10.) - (1. - v) * RISE;
         let pill_y = self.pill.value(now);
 
+        let shown = rows_that_fit(window);
+        if shown != self.shown {
+            self.shown = shown;
+            self.select(self.selected, false, cx);
+        }
         let query = self.query(cx);
-        let end = (self.scroll + SHOWN).min(self.hits.len());
+        let end = (self.scroll + self.shown).min(self.hits.len());
         let mut list = div().relative().h(px(ROW_H * (end - self.scroll) as f32));
         if !self.hits.is_empty() {
             // the selection pill glides under the rows
@@ -494,8 +509,8 @@ impl Render for Palette {
             .occlude()
             .on_action(cx.listener(|this, _: &PaletteUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &PaletteDown, _, cx| this.step(1, cx)))
-            .on_action(cx.listener(|this, _: &PalettePageUp, _, cx| this.step(-(SHOWN as isize), cx)))
-            .on_action(cx.listener(|this, _: &PalettePageDown, _, cx| this.step(SHOWN as isize, cx)))
+            .on_action(cx.listener(|this, _: &PalettePageUp, _, cx| this.step(-(this.shown as isize), cx)))
+            .on_action(cx.listener(|this, _: &PalettePageDown, _, cx| this.step(this.shown as isize, cx)))
             .on_action(cx.listener(|this, _: &PaletteRun, window, cx| {
                 let at = this.selected;
                 this.choose(at, window, cx)
