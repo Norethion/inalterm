@@ -814,14 +814,10 @@ impl TerminalView {
         if self.is_claude() {
             return true;
         }
-        let check = |s: &str| {
-            let l = s.to_ascii_lowercase();
-            ["antigravity", "claude", "codex", "gemini", "aider", "opencode"].iter().any(|k| l.contains(k))
-        };
-        if let Some(app) = self.status.summary().and_then(|r| r.app.as_deref()) && check(app) {
-            return true;
-        }
-        check(&self.title) || self.proc_title.as_deref().is_some_and(check)
+        let app = self.status.summary().and_then(|r| r.app.as_deref()).unwrap_or("").to_ascii_lowercase();
+        ["antigravity", "claude", "codex", "gemini", "aider", "opencode"].iter().any(|k| {
+            app.contains(k) || title_names(&self.title, k) || self.proc_title.as_deref().is_some_and(|t| title_names(t, k))
+        })
     }
 
     /// The latest OSC 9;4 progress bar state.
@@ -967,7 +963,7 @@ impl TerminalView {
     /// Whether the program reporting its status is Claude Code (its OSC 7501 `app`, else the title it set).
     pub fn is_claude(&self) -> bool {
         let app = self.status.summary().and_then(|r| r.app.as_deref()).unwrap_or("");
-        app.to_ascii_lowercase().contains("claude") || self.title.to_lowercase().contains("claude")
+        app.to_ascii_lowercase().contains("claude") || title_names(&self.title, "claude")
     }
 
     /// Marks the terminal as wanting a look (the app calls this for a bell or notification in a tab not in view).
@@ -3792,6 +3788,11 @@ fn link_mod(m: &gpui_kit::Modifiers) -> bool {
     if cfg!(target_os = "macos") { m.platform } else { m.control }
 }
 
+/// Whether a title has this agent's name as a word of its own ("✳ Claude Code"): a folder in it (`~/gemini-app`) is none.
+fn title_names(title: &str, agent: &str) -> bool {
+    title.split_whitespace().any(|w| w.eq_ignore_ascii_case(agent))
+}
+
 /// Formats a command duration compactly (e.g. `1.4s`, `14s`, `2m 05s`, `1h 03m`).
 pub fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
@@ -4000,7 +4001,17 @@ fn smart_select_range(chars: &[char], col: usize) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PasteWarning, blink_alpha, classify_paste, escape_regex, smart_select_range};
+    use super::{PasteWarning, blink_alpha, classify_paste, escape_regex, smart_select_range, title_names};
+
+    #[test]
+    fn a_folder_named_after_an_agent_is_no_agent() {
+        for title in ["Gemini CLI", "gemini", "◇ Gemini - shop"] {
+            assert!(title_names(title, "gemini"), "{title}");
+        }
+        for title in ["user@pc: ~/gemini-app", "MINGW64:/c/work/gemini", "gemini-app", ""] {
+            assert!(!title_names(title, "gemini"), "{title}");
+        }
+    }
 
     #[test]
     fn the_blink_holds_then_fades_softly() {
