@@ -234,4 +234,7 @@ pub static TR: &[(&str, &str)] = &[
     ("Ask before closing a tab with a running program or agent", "Çalışan bir program veya ajan varken kapatmadan önce sor"),
     ("Ctrl+A selects line in Unix shells", "Unix kabuklarında Ctrl+A satırı seçsin"),
     ("Off sends Ctrl+A to bash/zsh as start of line", "Kapalıyken bash/zsh'e satır başı (Ctrl+A) gönderir"),
+    ("Output saved", "Çıktı kaydedildi"),
+    ("Command finished ({dur})", "Komut tamamlandı ({dur})"),
+    ("Command failed ({dur})", "Komut başarısız oldu ({dur})"),
 ];

@@ -160,6 +160,7 @@ pub struct TerminalView {
     _events: Option<Task<()>>,
     _proc_poll: Option<Task<()>>,
     _proc_kick: Option<Task<()>>,
+    _agent_idle: Option<Task<()>>,
     _spawn_fallback: Option<Task<()>>,
 
     pub(crate) geometry: Option<Geometry>,
@@ -228,6 +229,12 @@ pub struct TerminalView {
     commands: Vec<CommandBlock>,
     /// Exit code reported by the last OSC 133;D mark.
     last_exit_code: Option<i32>,
+    /// When the current command started executing (from OSC 133;C or Enter at the prompt).
+    cmd_started: Option<Instant>,
+    /// Wall-clock duration of the most recently finished command.
+    last_command_duration: Option<Duration>,
+    /// Inferred working state for coding agents (Antigravity, Codex, Gemini…) that do not emit OSC 7501.
+    agent_working: bool,
     /// Recently copied command block `(prompt_abs, when)` to briefly show a check mark.
     copied_block: Option<(usize, Instant)>,
     find: Option<FindState>,
@@ -338,6 +345,7 @@ impl TerminalView {
             _events: None,
             _proc_poll: None,
             _proc_kick: None,
+            _agent_idle: None,
             _spawn_fallback: Some(fallback),
             geometry: None,
             cell_px: (8, 16),
@@ -387,6 +395,9 @@ impl TerminalView {
             pending_paste: None,
             commands: Vec::new(),
             last_exit_code: None,
+            cmd_started: None,
+            last_command_duration: None,
+            agent_working: false,
             copied_block: None,
             find: None,
             find_gen: 0,
@@ -785,7 +796,31 @@ impl TerminalView {
             ProgressState::Indeterminate => Some(Activity::Working(None)),
             ProgressState::Error(_) => Some(Activity::Error { fade: 1.0 }),
         };
-        from_status.or(from_progress).or(self.attention.map(|since| Activity::Attention { since }))
+        let from_agent_fallback = (self.exited.is_none() && self.is_agent() && self.agent_working).then_some(Activity::Working(None));
+        from_status
+            .or(from_progress)
+            .or(from_agent_fallback)
+            .or(self.attention.map(|since| Activity::Attention { since }))
+    }
+
+    /// Wall-clock duration of the last finished shell command, when start and OSC 133;D were seen.
+    pub fn last_command_duration(&self) -> Option<Duration> {
+        self.last_command_duration
+    }
+
+    /// Whether a coding agent (Claude Code, Antigravity, Codex, Gemini, Aider, OpenCode) appears to be running.
+    pub fn is_agent(&self) -> bool {
+        if self.is_claude() {
+            return true;
+        }
+        let check = |s: &str| {
+            let l = s.to_ascii_lowercase();
+            ["antigravity", "claude", "codex", "gemini", "aider", "opencode"].iter().any(|k| l.contains(k))
+        };
+        if let Some(app) = self.status.summary().and_then(|r| r.app.as_deref()) && check(app) {
+            return true;
+        }
+        check(&self.title) || self.proc_title.as_deref().is_some_and(check)
     }
 
     /// The latest OSC 9;4 progress bar state.
@@ -957,7 +992,11 @@ impl TerminalView {
         self._events = None;
         self.progress = ProgressState::None;
         self._proc_poll = None;
+        self._agent_idle = None;
         self.proc_title = None;
+        self.agent_working = false;
+        self.cmd_started = None;
+        self.last_command_duration = None;
         self.at_prompt = false;
         self.prompt_abs = None;
         self.prompt_end = None;
@@ -1321,6 +1360,12 @@ impl TerminalView {
                         self.prompt_abs = Some(abs_line);
                         self.prompt_end = None;
                         self.command_selected = false;
+                        self.cmd_started = None;
+                        if self.agent_working {
+                            self.agent_working = false;
+                            self._agent_idle = None;
+                            cx.emit(TerminalEvent::StatusChanged);
+                        }
                         if self.status.summary().is_some_and(|r| matches!(r.state, crate::status::State::Working | crate::status::State::Blocked)) {
                             self.status.expire();
                             cx.emit(TerminalEvent::StatusChanged);
@@ -1343,6 +1388,7 @@ impl TerminalView {
                     }
                     ShellMark::CommandStart => {
                         self.at_prompt = false;
+                        self.cmd_started = Some(Instant::now());
                         self.kick_foreground_poll(cx);
                         if let Some(last) = self.commands.last_mut() {
                             let start = if abs_line <= last.prompt_abs { last.prompt_abs.saturating_add(1) } else { abs_line };
@@ -1350,6 +1396,7 @@ impl TerminalView {
                         }
                     }
                     ShellMark::CommandEnd(code) => {
+                        self.last_command_duration = self.cmd_started.take().map(|t| t.elapsed());
                         if let Some(last) = self.commands.last_mut() {
                             let start = last.output_start_abs.unwrap_or_else(|| last.prompt_abs.saturating_add(1));
                             let end_opt = if col == 0 {
@@ -1375,7 +1422,26 @@ impl TerminalView {
                 cx.notify();
             }
             EngineEvent::Term(event) => match event {
-                Event::Wakeup | Event::MouseCursorDirty | Event::CursorBlinkingChange => self.content_gen += 1,
+                Event::Wakeup => {
+                    self.content_gen += 1;
+                    if self.exited.is_none() && self.is_agent() && self.status.summary().is_none() {
+                        if !self.agent_working {
+                            self.agent_working = true;
+                            cx.emit(TerminalEvent::StatusChanged);
+                        }
+                        self._agent_idle = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(2500)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                if this.agent_working {
+                                    this.agent_working = false;
+                                    cx.emit(TerminalEvent::StatusChanged);
+                                    cx.notify();
+                                }
+                            });
+                        }));
+                    }
+                }
+                Event::MouseCursorDirty | Event::CursorBlinkingChange => self.content_gen += 1,
                 Event::Title(title) => {
                     let old_title = self.title();
                     let shell_name = self.shell.as_ref().map(|s| s.name.as_str()).unwrap_or("");
@@ -1484,6 +1550,9 @@ impl TerminalView {
         self.command_selected = false;
         let is_bracketed_paste = bytes.starts_with(b"\x1b[200~");
         if !is_bracketed_paste && (bytes.contains(&b'\r') || bytes.contains(&b'\n')) {
+            if self.at_prompt && self.cmd_started.is_none() {
+                self.cmd_started = Some(Instant::now());
+            }
             self.at_prompt = false;
             self.prompt_abs = None;
             self.prompt_end = None;
@@ -2808,6 +2877,14 @@ impl TerminalView {
             if !self.keys_down.contains(&ks.key) {
                 self.keys_down.push(ks.key.clone());
             }
+            if key == "enter" && plain && self.at_prompt {
+                if self.cmd_started.is_none() {
+                    self.cmd_started = Some(Instant::now());
+                }
+                self.at_prompt = false;
+                self.prompt_abs = None;
+                self.prompt_end = None;
+            }
             self.marked_text = None;
             self.input(bytes, cx);
             cx.stop_propagation();
@@ -3680,6 +3757,20 @@ impl Render for TerminalView {
 /// so it is Command there (as in Terminal.app and iTerm2).
 fn link_mod(m: &gpui_kit::Modifiers) -> bool {
     if cfg!(target_os = "macos") { m.platform } else { m.control }
+}
+
+/// Formats a command duration compactly (e.g. `1.4s`, `14s`, `2m 05s`, `1h 03m`).
+pub fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 10 {
+        format!("{:.1}s", d.as_secs_f64())
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
 }
 
 /// How many lines Windows scrolls per wheel notch (Settings › Mouse), 3 unless set otherwise.
