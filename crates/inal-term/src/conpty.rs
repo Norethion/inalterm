@@ -328,22 +328,31 @@ pub fn spawn(cmdline: &str, cwd: Option<&Path>, env: &[u16], cols: u16, rows: u1
     }
 }
 
-/// Returns the display name of the deepest foreground child process running under `root_pid` (excluding
-/// `conhost.exe` / `OpenConsole.exe` / `wslhost.exe`), or `None` when the shell is idle with no child process.
-pub fn foreground_child_name(root_pid: u32) -> Option<String> {
+/// Every running process: (id, parent id, exe name).
+type Processes = std::sync::Arc<Vec<(u32, u32, String)>>;
+
+/// The running processes, listed again only when the last list is older than `max_age`. The terminals share it: listing
+/// them is slow, and slower still when every tab does it at once.
+fn processes(max_age: std::time::Duration) -> Option<Processes> {
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
-    if root_pid == 0 {
-        return None;
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Processes)>> = std::sync::Mutex::new(None);
+    // held while listing, so tabs that ask meanwhile wait for this list instead of making their own
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, procs)) = &*last
+        && at.elapsed() < max_age
+    {
+        return Some(procs.clone());
     }
+    let at = std::time::Instant::now();
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
     let _guard = Owned(snap);
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut procs: Vec<(u32, u32, String)> = Vec::new();
+    let mut procs = Vec::new();
     if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
         loop {
             let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
@@ -354,6 +363,19 @@ pub fn foreground_child_name(root_pid: u32) -> Option<String> {
             }
         }
     }
+    let procs = Processes::new(procs);
+    *last = Some((at, procs.clone()));
+    Some(procs)
+}
+
+/// Returns the display name of the deepest foreground child process running under `root_pid` (excluding
+/// `conhost.exe` / `OpenConsole.exe` / `wslhost.exe`), or `None` when the shell is idle with no child process.
+/// The list of processes it looks in is at most `max_age` old.
+pub fn foreground_child_name(root_pid: u32, max_age: std::time::Duration) -> Option<String> {
+    if root_pid == 0 {
+        return None;
+    }
+    let procs = processes(max_age)?;
     // Pick the direct child of `root_pid` (excluding console infrastructure). Only descend further when the
     // direct child is itself a shell/launcher wrapper (cmd.exe, pwsh.exe, etc.), so background helper/MCP
     // subprocesses spawned by an agent never hijack the tab title.
@@ -362,7 +384,7 @@ pub fn foreground_child_name(root_pid: u32) -> Option<String> {
     let mut chosen: Option<String> = None;
     for _ in 0..4 {
         let mut next_pid: Option<(u32, String)> = None;
-        for (pid, ppid, name) in &procs {
+        for (pid, ppid, name) in procs.iter() {
             if *ppid == current && visited.insert(*pid) {
                 let lower = name.to_ascii_lowercase();
                 if matches!(lower.as_str(), "conhost.exe" | "openconsole.exe" | "wslhost.exe") {

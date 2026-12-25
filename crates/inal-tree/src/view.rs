@@ -162,6 +162,8 @@ pub struct FileTree {
 
     watcher: Option<notify::RecommendedWatcher>,
     watched: HashSet<PathBuf>,
+    /// On screen (`set_shown`).
+    shown: bool,
     _watch_task: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -253,6 +255,7 @@ impl FileTree {
             pending_reveal: None,
             watcher,
             watched: HashSet::new(),
+            shown: false,
             _watch_task: watch_task,
             _subs: subs,
         };
@@ -457,10 +460,28 @@ impl FileTree {
         }
     }
 
+    /// Whether the tree is on screen. Closed, it does not watch the disk (a big folder that keeps changing would be read
+    /// again and again for nothing); opened, it reads its folders anew.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if shown == self.shown {
+            return;
+        }
+        self.shown = shown;
+        self.sync_watches();
+        if shown {
+            for dir in self.watched.iter().cloned().collect::<Vec<_>>() {
+                self.load(dir, cx);
+            }
+        }
+    }
+
     fn sync_watches(&mut self) {
         let Some(w) = self.watcher.as_mut() else { return };
-        let want: HashSet<PathBuf> =
-            self.model.visible_dirs().iter().filter(|d| self.model.is_loaded(d)).cloned().collect();
+        let want: HashSet<PathBuf> = if self.shown {
+            self.model.visible_dirs().iter().filter(|d| self.model.is_loaded(d)).cloned().collect()
+        } else {
+            HashSet::new()
+        };
         let add: Vec<PathBuf> = want.difference(&self.watched).cloned().collect();
         let drop: Vec<PathBuf> = self.watched.difference(&want).cloned().collect();
         for d in drop {
