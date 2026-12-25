@@ -1193,6 +1193,7 @@ impl Workspace {
                     let toast_title: SharedString = if title.is_empty() { term.read(cx).title() } else { title.clone().into() };
                     self.push_toast(toast_title, body.clone(), ToastKind::Info, Some(term.downgrade()), cx);
                 }
+                self.play_cue(sound::Cue::Notify, is_active, window, cx);
                 cx.notify();
             }
             TerminalEvent::StatusChanged => {
