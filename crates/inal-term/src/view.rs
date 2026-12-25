@@ -621,7 +621,7 @@ impl TerminalView {
         let text = self.engine.as_ref().and_then(|e| e.term.lock().selection_to_string());
         match text {
             Some(text) if !text.is_empty() => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                crate::clip::copy(text, cx);
                 true
             }
             _ => false,
@@ -631,7 +631,7 @@ impl TerminalView {
     /// Pastes the clipboard: its text; else an image as the path of a PNG made from it (encoded off the UI thread),
     /// or copied files as their paths.
     pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        if let Some(text) = crate::clip::text(cx) {
             // a program that asked for bracketed paste (Claude Code, PSReadLine) or a full-screen one takes the text
             // as text: nothing runs by itself, so nothing to warn about
             let guarded = !self.mode().intersects(TermMode::BRACKETED_PASTE | TermMode::ALT_SCREEN);
@@ -916,7 +916,7 @@ impl TerminalView {
         if text.is_empty() {
             return false;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::clip::copy(text, cx);
         self.copied_block = Some((prompt_abs, Instant::now()));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1492,7 +1492,7 @@ impl TerminalView {
                     cx.emit(TerminalEvent::Bell);
                 }
                 Event::PtyWrite(text) => self.write(text.into_bytes()),
-                Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Event::ClipboardStore(_, text) => crate::clip::copy(text, cx),
                 // OSC 52 reads go unanswered, as in Windows Terminal: any program (or a file that is merely printed)
                 // could otherwise take the clipboard. Writes (copying) are honoured.
                 Event::ClipboardLoad(..) => {}
@@ -2959,7 +2959,7 @@ impl TerminalView {
                 self.set_find_query(q, cx);
             }
             "v" if m.control || m.platform => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                if let Some(text) = crate::clip::text(cx) {
                     let mut q = self.find.as_ref().map(|f| f.query.clone()).unwrap_or_default();
                     q.push_str(text.lines().next().unwrap_or(""));
                     self.set_find_query(q, cx);

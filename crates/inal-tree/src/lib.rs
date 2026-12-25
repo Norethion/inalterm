@@ -25,6 +25,8 @@ pub enum FileTreeEvent {
     OpenFile(PathBuf),
     /// Type the path into the active terminal.
     InsertPath(PathBuf),
+    /// Put this text on the clipboard.
+    Copy(String),
     /// Start a terminal in this folder.
     OpenTerminalHere(PathBuf),
 }

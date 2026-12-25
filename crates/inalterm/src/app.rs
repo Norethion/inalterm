@@ -1169,6 +1169,7 @@ impl Workspace {
         match e {
             FileTreeEvent::OpenFile(p) => self.open_file(p, cx),
             FileTreeEvent::OpenTerminalHere(p) => self.open_terminal(None, Some(p.clone()), window, cx),
+            FileTreeEvent::Copy(text) => inal_term::copy(text.clone(), cx),
             FileTreeEvent::InsertPath(p) => {
                 if let Some(t) = self.active_terminal(cx) {
                     let text = typed_paths(&t, std::slice::from_ref(p), cx);

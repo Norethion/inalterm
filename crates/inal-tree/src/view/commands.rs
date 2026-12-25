@@ -172,8 +172,8 @@ impl FileTree {
             }
             Cmd::OpenTerminalHere => cx.emit(FileTreeEvent::OpenTerminalHere(folder)),
             Cmd::InsertPath => cx.emit(FileTreeEvent::InsertPath(path)),
-            Cmd::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(path.to_string_lossy().into_owned())),
-            Cmd::CopyRelativePath => cx.write_to_clipboard(ClipboardItem::new_string(fsops::relative(&path, &root))),
+            Cmd::CopyPath => cx.emit(FileTreeEvent::Copy(path.to_string_lossy().into_owned())),
+            Cmd::CopyRelativePath => cx.emit(FileTreeEvent::Copy(fsops::relative(&path, &root))),
             Cmd::Reveal => {
                 let task = cx.background_spawn(async move { fsops::reveal(&path) });
                 cx.spawn(async move |this, cx| {
