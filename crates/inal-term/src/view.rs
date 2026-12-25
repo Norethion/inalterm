@@ -2691,7 +2691,20 @@ impl TerminalView {
                     .iter()
                     .position(|c| *c == pt)
                     .or_else(|| cells.iter().position(|c| c.line == pt.line && c.column.0 + 1 == pt.column.0))?;
-                let found = links::find(&chars, at)?;
+                // a path with spaces in it ("…\\palmera drone v1.mp4"), when the word under the pointer is no link
+                // by itself: only one that exists
+                let cwd = self.cwd.clone();
+                let spaced = || {
+                    links::find_spaced_path(&chars, at, |p| links::resolve_path(p, cwd.as_deref()).is_some())
+                        .map(|(text, range)| (Candidate::Path(text), range))
+                };
+                let found = match links::find(&chars, at) {
+                    Some((Candidate::Path(p), range)) if links::resolve_path(&p, self.cwd.as_deref()).is_none() => {
+                        spaced().unwrap_or((Candidate::Path(p), range))
+                    }
+                    Some(found) => found,
+                    None => spaced()?,
+                };
                 (chars, cells, found)
             }
         };
