@@ -877,6 +877,23 @@ impl TerminalView {
         self.copy_block_output(prompt_abs, cx)
     }
 
+    /// `n` lines fell off the top of a full history: every kept line number moves up by as many, and a command whose
+    /// prompt is gone with them is forgotten (its output can no longer be copied whole).
+    fn lines_dropped(&mut self, n: usize) {
+        self.commands.retain_mut(|c| {
+            if c.prompt_abs < n {
+                return false;
+            }
+            c.prompt_abs -= n;
+            c.output_start_abs = c.output_start_abs.map(|l| l.saturating_sub(n));
+            c.output_end_abs = c.output_end_abs.map(|l| l.saturating_sub(n));
+            true
+        });
+        self.prompt_abs = self.prompt_abs.and_then(|l| l.checked_sub(n));
+        self.prompt_end = self.prompt_end.and_then(|(l, c)| l.checked_sub(n).map(|l| (l, c)));
+        self.copied_block = self.copied_block.and_then(|(l, t)| l.checked_sub(n).map(|l| (l, t)));
+    }
+
     /// Copies the output of the command block identified by `prompt_abs` to the clipboard.
     pub fn copy_block_output(&mut self, prompt_abs: usize, cx: &mut Context<Self>) -> bool {
         let Some(engine) = &self.engine else { return false };
@@ -1281,6 +1298,7 @@ impl TerminalView {
 
     fn handle_event(&mut self, event: EngineEvent, cx: &mut Context<Self>) {
         match event {
+            EngineEvent::LinesDropped(n) => self.lines_dropped(n),
             EngineEvent::Cwd(path) => {
                 if self.cwd.as_ref() != Some(&path) {
                     let old_title = self.title();
@@ -1578,6 +1596,7 @@ impl TerminalView {
         let settings = Settings::get(cx);
         if let Some(e) = &self.engine {
             e.term.lock().set_options(crate::engine::config(settings.scrollback as usize, settings_cursor(settings)));
+            e.shared.history_limit.store(settings.scrollback as usize, std::sync::atomic::Ordering::Relaxed);
         }
         let dynamic = settings.dynamic_tab_titles;
         if dynamic != self.dynamic_titles {
