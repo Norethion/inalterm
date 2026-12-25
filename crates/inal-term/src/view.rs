@@ -2725,8 +2725,8 @@ impl TerminalView {
                 && !alt_screen
                 && !kitty_proto
                 && !self.is_claude()
-                && self.is_windows_console_shell()
-                && (self.at_prompt || self.shell.as_ref().is_some_and(|s| s.id == "cmd")) =>
+                && (self.is_windows_console_shell() || Settings::get(cx).ctrl_a_selects_line)
+                && (self.at_prompt || (!self.has_shell_marks && self.proc_title.is_none())) =>
             {
                 self.select_command_line(cx);
                 true
