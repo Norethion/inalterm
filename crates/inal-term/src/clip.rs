@@ -241,6 +241,14 @@ pub fn text(cx: &gpui_kit::App) -> Option<String> {
     cx.read_from_clipboard().map_or_else(read_text, |item| item_text(&item))
 }
 
+/// Puts text on the clipboard. gpui gives up, without a word, when another program has it open at that moment: wait
+/// until it is free.
+pub fn copy(text: String, cx: &gpui_kit::App) {
+    #[cfg(windows)]
+    drop(Open::wait());
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+}
+
 /// Files copied in Explorer are no text here: gpui would run their paths together, with no quotes and no space between
 /// them, while [`read_other`] and [`quote_paths_for`] paste them as a shell can take them.
 fn item_text(item: &gpui_kit::ClipboardItem) -> Option<String> {

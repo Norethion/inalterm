@@ -621,7 +621,7 @@ impl TerminalView {
         let text = self.engine.as_ref().and_then(|e| e.term.lock().selection_to_string());
         match text {
             Some(text) if !text.is_empty() => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                crate::clip::copy(text, cx);
                 true
             }
             _ => false,
@@ -916,7 +916,7 @@ impl TerminalView {
         if text.is_empty() {
             return false;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::clip::copy(text, cx);
         self.copied_block = Some((prompt_abs, Instant::now()));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1492,7 +1492,7 @@ impl TerminalView {
                     cx.emit(TerminalEvent::Bell);
                 }
                 Event::PtyWrite(text) => self.write(text.into_bytes()),
-                Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Event::ClipboardStore(_, text) => crate::clip::copy(text, cx),
                 // OSC 52 reads go unanswered, as in Windows Terminal: any program (or a file that is merely printed)
                 // could otherwise take the clipboard. Writes (copying) are honoured.
                 Event::ClipboardLoad(..) => {}
