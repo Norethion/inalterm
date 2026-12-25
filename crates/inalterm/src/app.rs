@@ -1457,7 +1457,9 @@ impl Workspace {
 
     /// Asks for a name for the active terminal's tab (the palette, with the current name filled in).
     fn rename_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.active_terminal(cx) else { return };
+        // only the tab in front: with Settings there, `active_terminal` is another tab's
+        let front = self.panes.read(cx).active_item().map(|i| i.view().entity_id());
+        let Some(t) = self.live_terms().find(|(h, _)| Some(h.entity_id()) == front).map(|(_, t)| t) else { return };
         let current = t.read(cx).name().map(|n| n.to_string()).unwrap_or_default();
         if self.palette.as_ref().is_some_and(|p| p.read(cx).mode() == Mode::Rename) {
             return;
@@ -1758,7 +1760,8 @@ impl Workspace {
                     if let Some(wt_col) = weak_term.clone() {
                         list.push(item("ctx-tab-rename", t!("Rename tab…"), IconName::TextCursorInput, None, true, false, move |ws, window, cx| {
                             ws.panes.update(cx, |p, cx| p.select_tab(pane, tab_item, window, cx));
-                            ws.rename_tab(window, cx);
+                            // after select_tab's own deferred focus, which would take the keys from the name field
+                            cx.defer_in(window, |ws, window, cx| ws.rename_tab(window, cx));
                         }));
                         list.push(Entry::ColorRow(wt_col));
                     }
