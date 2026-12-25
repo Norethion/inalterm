@@ -245,7 +245,8 @@ pub fn pick_shell(id: &str) -> Option<ShellProfile> {
 ///   so it wraps whatever prompt the user has (oh-my-posh, starship): the wrapper prints OSC 9;9 with the folder before
 ///   the original prompt. Not done when the profile's own arguments already run a command.
 /// - cmd: `PROMPT` gets `$e]9;9;$P$e\` in front (the user's own `PROMPT` is kept after it).
-/// - Git Bash: `PROMPT_COMMAND` prints OSC 7; `CHERE_INVOKING=1` keeps the login shell in the start folder.
+/// - Git Bash: `PROMPT_COMMAND` prints OSC 7, `PS0` the mark of a command's start; `CHERE_INVOKING=1` keeps the login
+///   shell in the start folder.
 /// - WSL: `--cd <folder>` starts it in the folder; the environment does not reach Linux, so no hook.
 /// - Nushell reports by itself (its `shell_integration` setting).
 pub(crate) fn launch_command(profile: &ShellProfile, cwd: Option<&std::path::Path>) -> (String, Vec<String>, Vec<(String, String)>) {
@@ -283,6 +284,8 @@ pub(crate) fn launch_command(profile: &ShellProfile, cwd: Option<&std::path::Pat
             _ => hook.to_string(),
         };
         env.push(("PROMPT_COMMAND".into(), joined));
+        // printed when a command starts, so its output is told from a prompt of several lines (Git Bash's own is one)
+        env.push(("PS0".into(), r"\e]133;C\e\\".into()));
     } else if (id == "wsl" || id.starts_with("wsl:")) && !args.iter().any(|a| a == "--cd") {
         let cd_arg = match cwd {
             Some(dir) => wsl_cd_arg(dir),
