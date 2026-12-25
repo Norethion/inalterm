@@ -270,14 +270,16 @@ pub(crate) fn launch_command(profile: &ShellProfile, cwd: Option<&std::path::Pat
         args.push(encode_ps(PS_HOOK));
     } else if id == "cmd" && !runs_command(&args) {
         let user = std::env::var("PROMPT").unwrap_or_else(|_| "$P$G".into());
-        if !user.contains("]9;9;") {
-            env.push(("PROMPT".into(), format!("$e]9;9;$P$e\\{user}")));
-        }
+        // passed on even when it has the hook (inalterm started from one of its own cmd tabs): the shell's environment
+        // is a fresh one without it
+        let prompt = if user.contains("]9;9;") { user } else { format!("$e]9;9;$P$e\\{user}") };
+        env.push(("PROMPT".into(), prompt));
     } else if id == "git-bash" {
         env.push(("CHERE_INVOKING".into(), "1".into()));
         let hook = r#"__it_ec=$?; printf '\033]133;D;%d\033\\\033]7;file://localhost%s\033\\\033]133;A\033\\' "$__it_ec" "$PWD""#;
         let joined = match std::env::var("PROMPT_COMMAND") {
-            Ok(user) if !user.trim().is_empty() => format!("{hook}; {user}"),
+            // with the exit code put back for the user's own
+            Ok(user) if !user.trim().is_empty() => format!("{hook}; (exit $__it_ec); {user}"),
             _ => hook.to_string(),
         };
         env.push(("PROMPT_COMMAND".into(), joined));
@@ -395,6 +397,7 @@ if [ -n "${ZSH_VERSION:-}" ]; then
 elif [ -n "${BASH_VERSION:-}" ]; then
     __inalterm_precmd() {
         local ec=$?
+        __inalterm_in_prompt=1
         if [ -n "${__inalterm_cmd_started:-}" ]; then
             printf '\033]133;D;%d\033\\' "$ec"
             __inalterm_cmd_started=""
@@ -405,6 +408,7 @@ elif [ -n "${BASH_VERSION:-}" ]; then
     }
     __inalterm_preexec() {
         [ -n "${__inalterm_in_prompt:-}" ] && return
+        case "$BASH_COMMAND" in __inalterm_*) return ;; esac
         if [ -z "${__inalterm_cmd_started:-}" ]; then
             __inalterm_cmd_started=1
             local cmd="${BASH_COMMAND%% *}"
@@ -417,8 +421,9 @@ elif [ -n "${BASH_VERSION:-}" ]; then
             printf '\033]133;C\033\\'
         fi
     }
-    # the user's own PROMPT_COMMAND runs while the flag is up, so the DEBUG trap does not take it for a command
-    PROMPT_COMMAND='__inalterm_in_prompt=1; __inalterm_precmd; '"${PROMPT_COMMAND:+$PROMPT_COMMAND; }"'__inalterm_in_prompt=""
+    # the user's own PROMPT_COMMAND runs while the flag is up, so the DEBUG trap does not take it for a command;
+    # __inalterm_precmd comes first and raises it, as anything before it would replace the exit code it reads
+    PROMPT_COMMAND='__inalterm_precmd; '"${PROMPT_COMMAND:+$PROMPT_COMMAND; }"'__inalterm_in_prompt=""'
     trap '__inalterm_preexec' DEBUG
 fi
 "#;
@@ -497,7 +502,10 @@ function global:prompt {
     $l = $executionContext.SessionState.Path.CurrentLocation
     if ($l.Provider.Name -eq 'FileSystem') { $o += "$e]9;9;`"$($l.ProviderPath)`"$e\" }
     $o += "$e]133;A$e\"
-    $o + (& $global:__inalterm_prompt) + "$e]133;B$e\"
+    # the user's prompt sees whether their command failed, not whether the lines above did
+    if (-not $ok) { Write-Error '' -ErrorAction Ignore }
+    $p = & $global:__inalterm_prompt
+    "$o$p$e]133;B$e\"
 }"#;
 
 /// PowerShell's `-EncodedCommand`: base64 of the UTF-16LE text. No quoting to get wrong.
@@ -534,6 +542,25 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    /// The WSL script run by a real bash (Git's; skipped where it is not installed): it parses, reports the exit code of
+    /// the user's command, and leaves the user's own PROMPT_COMMAND alone.
+    #[cfg(windows)]
+    #[test]
+    fn wsl_bash_integration_parses_and_reports_exit_codes() {
+        let bash = std::path::Path::new(r"C:\Program Files\Git\bin\bash.exe");
+        if !bash.is_file() {
+            return;
+        }
+        let script = format!(
+            "PROMPT_COMMAND='user_prompt=1'\n{WSL_INTEGRATION_BODY}\nsh -c 'exit 7'\neval \"$PROMPT_COMMAND\"\necho \"[user_prompt=$user_prompt]\"\n"
+        );
+        let out = std::process::Command::new(bash).args(["--norc", "--noprofile", "-c", &script]).output().unwrap();
+        let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && err.is_empty(), "{err}");
+        assert!(text.contains("\x1b]133;D;7\x1b\\"), "{text:?}");
+        assert!(text.contains("[user_prompt=1]"), "{text:?}");
     }
 
     #[test]
