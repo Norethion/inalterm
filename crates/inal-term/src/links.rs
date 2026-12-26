@@ -346,6 +346,16 @@ mod tests {
         assert_eq!(find_spaced_path(&line, pos("hali"), exists), None);
         // nothing that does not exist
         assert_eq!(find_spaced_path(&line, pos("drone"), |_| false), None);
+
+        // a folder, with spaces in several of its parts and a word glued on after it
+        let line: Vec<char> = r"Files are in D:\my work 2026\shop\2026 12 paper bag folder:".chars().collect();
+        let folder = r"D:\my work 2026\shop\2026 12 paper bag";
+        let pos = |w: &str| line.iter().collect::<String>().find(w).map(|b| line.iter().collect::<String>()[..b].chars().count()).unwrap();
+        for word in ["D:", "work", "shop", "12", "bag"] {
+            let found = find_spaced_path(&line, pos(word) + 1, |p| p == folder).map(|(text, _)| text);
+            assert_eq!(found.as_deref(), Some(folder), "{word}");
+        }
+        assert_eq!(find_spaced_path(&line, pos("folder") + 2, |p| p == folder), None);
     }
 
     #[test]
